@@ -28,7 +28,7 @@ os.makedirs(CACHE, exist_ok=True)
 os.makedirs(os.path.join(SITE, "lm"), exist_ok=True)
 
 DRAFT = QUALITY == "draft"
-SAMPLES = int(os.environ.get("SAMPLES", 16 if DRAFT else 256))
+SAMPLES = int(os.environ.get("SAMPLES", 16 if DRAFT else 48))   # OIDN cleans the rest; see NEXT_STEPS.md
 RES_DIV = 4 if DRAFT else 1
 SUN_DIR = Vector((-0.42, -0.72, 0.52)).normalized()     # must match site/app.js
 SUN_TO_SKY = 4.0       # clear-day ratio of direct-sun to sky light on a horizontal surface
@@ -85,7 +85,8 @@ else:   # model built before lightmaps.json existed
                 "marble_dark": 2048, "travertine": 2048, "paving": 2048, "teak": 2048, "fabric_cream": 1024,
                 "walnut": 1024, "pool_tile": 1024, "fabric_grey": 512, "fabric_sand": 1024, "art": 256,
                 "grass_far": 1024, "metal_black": 1024}
-VERTEX = ["leaves_broad", "leaves_olive", "leaves_cypress", "bark", "flowers", "foliage", "gold"]
+VERTEX = ["leaves_broad", "leaves_olive", "leaves_cypress", "bark", "flowers", "foliage", "gold",
+          "grass_tufts", "flower_cards"]
 
 # ---------------------------------------------------------------- sky
 world = bpy.data.worlds.new("Sky"); sc.world = world; world.use_nodes = True
@@ -279,6 +280,10 @@ for name, res in LIGHTMAP.items():
     t0 = time.time()
     img = bpy.data.images.new(f"lm_{name}", res, res, float_buffer=True)
     mat = ob.data.materials[0]; nt = mat.node_tree
+    # the lightmap stores light arriving at the surface; a metallic BSDF has no diffuse lobe and would
+    # bake black, so bake it as a dielectric
+    _bsdf = nt.nodes.get("Principled BSDF"); _metal = _bsdf.inputs["Metallic"].default_value if _bsdf else 0
+    if _bsdf: _bsdf.inputs["Metallic"].default_value = 0.0
     uvn = nt.nodes.new("ShaderNodeUVMap"); uvn.uv_map = "LM"
     tn = nt.nodes.new("ShaderNodeTexImage"); tn.image = img
     nt.links.new(uvn.outputs["UV"], tn.inputs["Vector"])
@@ -292,6 +297,7 @@ for name, res in LIGHTMAP.items():
     np.save(cf, a); lm_raw[name] = a
     ob.data.uv_layers.active = ob.data.uv_layers["UVMap"]
     nt.nodes.remove(tn); nt.nodes.remove(uvn); bpy.data.images.remove(img)
+    if _bsdf: _bsdf.inputs["Metallic"].default_value = _metal
     log(f"baked {name} {res}px in {time.time() - t0:.0f}s")
 
 vtx_raw = {}
@@ -332,6 +338,111 @@ for name in VERTEX:
     log(f"baked {name} vertex lighting ({len(v)} verts) in {time.time() - t0:.0f}s")
 
 log(f"BAKE TIME {time.time() - T_BAKE:.1f}s on {DEV_KIND}")
+
+# ---------------------------------------------------------------- automatic checks
+# Run after every bake; a draft that fails stops here (CHECKS=warn only reports), so a final bake is
+# never started on a broken scene.
+DARK_JSON = os.path.join(OUT, "dark_faces.json")
+MATERIAL_OBJECTS = set()
+
+def run_checks():
+    from PIL import Image, ImageDraw
+    from mathutils.bvhtree import BVHTree
+    import bmesh
+    problems, notes = [], []
+    dark = []
+    # 1. sun: the sky's sun disc and the sun lamp must both point along SUN_DIR
+    lamp_dir = (sun.matrix_world.to_3x3() @ Vector((0, 0, 1))).normalized()
+    a_sky, a_lamp = math.degrees(SKY_SUN.angle(SUN_DIR)), math.degrees(lamp_dir.angle(SUN_DIR))
+    notes.append(f"sun: sky disc {a_sky:.2f} deg, lamp {a_lamp:.2f} deg from SUN_DIR")
+    if a_sky > 1.5 or a_lamp > 0.5:
+        problems.append(f"sun direction mismatch (sky {a_sky:.2f} deg, lamp {a_lamp:.2f} deg)")
+    # 2. black texels on visible faces (texels inside UV islands with ~no light)
+    for name, a in lm_raw.items():
+        ob = bpy.data.objects[name]; me = ob.data; res = a.shape[0]
+        mask = Image.new("L", (res, res), 0); dr = ImageDraw.Draw(mask)
+        uv = me.uv_layers["LM"].data
+        for p in me.polygons:
+            pts = [(uv[l].uv.x * res, (1 - uv[l].uv.y) * res) for l in p.loop_indices]
+            dr.polygon(pts, fill=255)
+        from PIL import ImageFilter
+        # ignore island borders and slivers thinner than a texel: rasterisation, not lighting, decides those
+        m = np.asarray(mask.filter(ImageFilter.MinFilter(3))) > 0
+        if m.sum() == 0:
+            continue
+        lum = a.mean(-1)[m]
+        thr = max(1e-6, float(np.median(lum)) * 0.01)
+        full = a.mean(-1)
+        for p in me.polygons:                                  # faces with no light anywhere on them
+            ls = list(p.loop_indices); cu = sum((uv[l].uv for l in ls), Vector((0, 0))) / len(ls)
+            pts = [cu] + [uv[l].uv.lerp(cu, 0.25) for l in ls[:4]]
+            vals = [full[min(res - 1, max(0, int((1 - q.y) * res))), min(res - 1, max(0, int(q.x * res)))] for q in pts]
+            if max(vals) < thr:
+                dark.append({"material": ob.data.materials[0].name if name not in MATERIAL_OBJECTS else name,
+                             "c": [round(v, 3) for v in ob.matrix_world @ p.center], "n": [round(v, 3) for v in p.normal]})
+        frac = float((lum < thr).mean())
+        if frac > 0.02:
+            problems.append(f"{name}: {frac * 100:.1f}% black texels on visible faces")
+        elif frac > 0.005:
+            notes.append(f"{name}: {frac * 100:.2f}% black texels")
+    # 3. inward normals: every closed shell must enclose positive volume (outward-facing normals)
+    for name in lm_raw:
+        me = bpy.data.objects[name].data
+        bm = bmesh.new(); bm.from_mesh(me); bm.faces.ensure_lookup_table()
+        seen, bad = set(), 0
+        for f0 in bm.faces:
+            if f0.index in seen: continue
+            comp, stack = [], [f0]; seen.add(f0.index)
+            while stack:
+                f = stack.pop(); comp.append(f)
+                for e in f.edges:
+                    for g in e.link_faces:
+                        if g.index not in seen: seen.add(g.index); stack.append(g)
+            if any(len(e.link_faces) != 2 for f in comp for e in f.edges):
+                continue                                    # open shell (cut by culling): no inside
+            o = comp[0].verts[0].co
+            vol = sum((t[0].vert.co - o).dot((t[1].vert.co - o).cross(t[2].vert.co - o)) for f in comp
+                      for t in [(f.loops[0], f.loops[i], f.loops[i + 1]) for i in range(1, len(f.loops) - 1)])
+            if vol < -1e-9: bad += len(comp)
+        bm.free()
+        if bad:
+            problems.append(f"{name}: {bad} faces in inside-out shells")
+    # 4. coplanar surfaces closer than 1 cm facing the same way (z-fighting / bake leak risk)
+    verts, polys, owner = [], [], []
+    for o in sc.objects:
+        if o.type != "MESH" or o.name in VERTEX or o.name in ("glass", "water"):
+            continue
+        mw = o.matrix_world; base = len(verts)
+        verts.extend(mw @ v.co for v in o.data.vertices)
+        for p in o.data.polygons:
+            polys.append([base + i for i in p.vertices]); owner.append((o.name, p.index))
+    bvh = BVHTree.FromPolygons(verts, polys, epsilon=0.0)
+    cop = {}
+    for i, (oname, pi) in enumerate(owner):
+        if oname not in lm_raw:
+            continue
+        p = bpy.data.objects[oname].data.polygons[pi]
+        if p.area < 0.01:          # large flat faces are where z-fighting would show
+            continue
+        c, n = p.center, p.normal
+        loc, nrm, idx, dist = bvh.ray_cast(c + n * 0.0101, -n, 0.0101)
+        if idx is not None and idx != i and nrm.dot(n) > 0.98 and dist < 0.0095:
+            cop[oname] = cop.get(oname, 0) + 1
+    for k, v in cop.items():
+        problems.append(f"{k}: {v} faces have a parallel surface less than 1 cm above them")
+    if DRAFT:
+        old = json.load(open(DARK_JSON)) if os.path.exists(DARK_JSON) else []
+        uniq = {json.dumps(d, sort_keys=True): d for d in old + dark}
+        json.dump(list(uniq.values()), open(DARK_JSON, "w"), separators=(",", ":"))
+        notes.append(f"{len(dark)} sealed (never lit) faces listed for the next build to remove")
+    for t in notes: log("check:", t)
+    for t in problems: log("CHECK FAILED:", t)
+    return problems
+
+problems = run_checks()
+if problems and DRAFT and os.environ.get("CHECKS", "fail") != "warn":
+    raise SystemExit(f"{len(problems)} automatic check(s) failed; fix the scene before the final bake")
+log("checks passed" if not problems else f"{len(problems)} check(s) failed (CHECKS=warn)")
 if os.environ.get("BENCH"):
     sys.exit(0)
 
@@ -351,8 +462,10 @@ for name, a in lm_raw.items():
     e = np.clip(a * S, 0, None)
     lmax = max(1.0, float(np.percentile(e, 99.9)))
     v = srgb(np.clip(e / lmax, 0, 1)) * 255 + rng.uniform(-0.5, 0.5, e.shape)   # dither kills banding
-    Image.fromarray(np.clip(v + 0.5, 0, 255).astype(np.uint8)).save(
-        os.path.join(SITE, "lm", f"{name}.webp"), quality=90, method=6)
+    im8 = Image.fromarray(np.clip(v + 0.5, 0, 255).astype(np.uint8))
+    im8.save(os.path.join(SITE, "lm", f"{name}.webp"), quality=90, method=6)
+    os.makedirs(os.path.join(OUT, "lm_png"), exist_ok=True)       # lossless copy for KTX2 packing
+    im8.save(os.path.join(OUT, "lm_png", f"{name}.png"))
     scales[name] = round(lmax, 4)
 json.dump({"scale": scales, "exposure": S, "sun_dir": list(SUN_DIR), "quality": QUALITY},
           open(os.path.join(SITE, "lm", "lm.json"), "w"), indent=1)
