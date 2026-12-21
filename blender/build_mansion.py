@@ -55,13 +55,14 @@ MATS = {
     "water":        dict(col=(0.05, 0.45, 0.6), rough=0.02, alpha=0.75),
     "art":          dict(col=(0.75, 0.55, 0.35), rough=0.6),
 }
-GEO = {k: dict(v=[], f=[], s=[], uv=[]) for k in MATS}
+GEO = {k: dict(v=[], f=[], s=[], fuv=[]) for k in MATS}
 LIGHTS = []   # point lights for the website: {pos, color, intensity, distance}
 
 def add_mesh(mat, verts, faces, smooth=False, M=None, uvs=None):
+    """uvs: optional list of per-face UV lists (one (u, v) per corner); faces without one get
+    world-projected UVs."""
     g = GEO[mat]
-    if uvs is not None:
-        g["uv"].extend(uvs)
+    g["fuv"].extend(uvs if uvs is not None else [None] * len(faces))
     base = len(g["v"])
     if M is not None:
         verts = [tuple(M @ Vector(v)) for v in verts]
@@ -222,11 +223,15 @@ SPA = (12.5, 16.5, 17.5, 21.5)
 FOUNT_BACK = (0.0, 54.0)
 FOUNT_FRONT = (0.0, -24.0)
 
-# lawn everywhere (holes only where something is sunk below ground)
+# lawn everywhere except under hard surfaces (plinth, terrace, paving): grass hidden under them
+# would only waste lightmap atlas space
 ESTATE = (-46.0, 46.0, -44.0, 76.0)
-for r in rects_minus(ESTATE[0], ESTATE[1], ESTATE[2], ESTATE[3], [POOL]):
+UNDER = [POOL, (-24.5, 24.5, -10.5, 8.4), (-6.5, 6.5, -12.3, -10.5), (-26.0, 26.0, 8.4, 34.0),
+         (-7.0, 7.0, 34.0, 35.8), (-15.0, 15.0, -36.0, -11.2), (-3.6, 3.6, -44.0, -36.0),
+         (-1.6, 1.6, 35.8, 72.0), (-24.0, 24.0, 52.4, 55.6)]
+for r in rects_minus(ESTATE[0], ESTATE[1], ESTATE[2], ESTATE[3], UNDER):
     box("grass", r[0], r[1], r[2], r[3], -0.3, G0)
-for r in rects_minus(-220, 220, -200, 260, [ESTATE]):
+for r in rects_minus(-220, 220, -200, 260, [ESTATE, (-3.6, 3.6, -140.0, -44.0)]):
     box("grass_far", r[0], r[1], r[2], r[3], -0.3, G0)
 
 # marble plinth the house stands on
@@ -834,32 +839,47 @@ def make_material(name, spec):
             pass
     return m
 
-# rounded edges (width m, segments) and which meshes get baked lightmaps (atlas px)
+# rounded edges (width m, segments) and which meshes get baked lightmaps
 BEVEL = {"marble_white": (0.012, 2), "marble_dark": (0.01, 2), "plaster": (0.006, 1), "travertine": (0.01, 2),
          "walnut": (0.008, 2), "teak": (0.006, 1), "hedge": (0.11, 3), "fabric_cream": (0.045, 3),
          "fabric_grey": (0.006, 1), "fabric_sand": (0.045, 3), "pool_tile": (0.01, 1), "art": (0.005, 1),
          "metal_black": (0.004, 1)}
-LIGHTMAP = {"marble_white": 4096, "grass": 4096, "hedge": 2048, "plaster": 2048, "marble_floor": 2048,
-            "marble_dark": 2048, "travertine": 2048, "paving": 2048, "teak": 2048, "fabric_cream": 1024,
-            "walnut": 1024, "pool_tile": 1024, "fabric_grey": 512, "fabric_sand": 1024, "art": 256,
-            "grass_far": 1024, "metal_black": 1024}
+LIGHTMAPPED = {"marble_white", "grass", "hedge", "plaster", "marble_floor", "marble_dark", "travertine", "paving",
+               "teak", "fabric_cream", "walnut", "pool_tile", "fabric_grey", "fabric_sand", "art", "grass_far",
+               "metal_black"}
+LIGHTMAPPED |= {k for k, v in MATS.items() if v.get("lm")}
+NO_OCCLUDE = {k for k, v in MATS.items() if v.get("cards") or "alpha" in v or v.get("transmission")}
 
-stats = {}
-for name, g in GEO.items():
-    if not g["f"]:
-        continue
-    spec = MATS[name]
+# Lightmap texel density (metres per texel). Interiors are seen from a few metres away, the grounds from
+# further; grass_far is only ever seen from the aerial shots. MAX_RES caps one atlas; larger regions are
+# split into more atlases.
+DENSITY_IN, DENSITY_OUT, DENSITY_FAR = 0.010, 0.025, 0.25
+MAX_RES = 4096
+PACK_EFF = 0.62          # share of an atlas that smart project + pack actually fills
+
+def is_indoor(c):
+    if abs(c.x) < HX + W and -HY - W < c.y < HY + 0.05 and F1 - 0.05 < c.z < C2 + 0.01:
+        return True
+    return CX0 < c.x < CX1 and CY0 < c.y < CY1 and F1 - 0.05 < c.z < F1 + 3.6
+
+def make_object(name, mat_name, g):
+    spec = MATS[mat_name]
     me = bpy.data.meshes.new(name)
     me.from_pydata(g["v"], [], g["f"])
     me.update()
     me.polygons.foreach_set("use_smooth", g["s"])
     tile = spec.get("tile", 2.0)
     uv = me.uv_layers.new(name="UVMap")
-    if spec.get("cards"):
-        flat = [c for f in g["uv"] for c in f]
-        for li, c in enumerate(flat):
-            uv.data[li].uv = c
-    for p in ([] if spec.get("cards") else me.polygons):
+    explicit = g["fuv"] if any(u is not None for u in g["fuv"]) else None
+    if explicit:
+        li = 0
+        for p, fuv in zip(me.polygons, explicit):
+            if fuv is not None:
+                for k, l in enumerate(p.loop_indices):
+                    uv.data[l].uv = fuv[k]
+    for k, p in enumerate(me.polygons):
+        if explicit and explicit[k] is not None:
+            continue
         n = p.normal
         ax = max(range(3), key=lambda i: abs(n[i]))
         for li in p.loop_indices:
@@ -870,26 +890,148 @@ for name, g in GEO.items():
             uv.data[li].uv = (u / tile, v / tile)
     ob = bpy.data.objects.new(name, me)
     scene.collection.objects.link(ob)
-    ob.data.materials.append(make_material(name, spec))
+    ob.data.materials.append(MATERIALS[mat_name])
+    return ob
+
+def apply_bevel(ob, w, seg):
     bpy.context.view_layer.objects.active = ob
     for o in scene.objects: o.select_set(o is ob)
-    if name in BEVEL:
-        w, seg = BEVEL[name]
-        me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
-        bv = ob.modifiers.new("bevel", "BEVEL")
-        bv.width = w; bv.segments = seg; bv.limit_method = "ANGLE"; bv.angle_limit = math.radians(40)
-        bv.harden_normals = True; bv.use_clamp_overlap = True
-        bpy.ops.object.modifier_apply(modifier="bevel")
-    if name in LIGHTMAP:
-        lm = me.uv_layers.new(name="LM")
-        me.uv_layers.active = lm
-        bpy.ops.object.mode_set(mode="EDIT"); bpy.ops.mesh.select_all(action="SELECT")
-        bpy.ops.uv.smart_project(angle_limit=math.radians(60), island_margin=0.0015, area_weight=0.0, scale_to_bounds=False)
-        bpy.ops.uv.pack_islands(margin=0.0025, rotate=True)
-        bpy.ops.object.mode_set(mode="OBJECT")
-        me.uv_layers.active = me.uv_layers["UVMap"]
-        me.uv_layers["UVMap"].active_render = True
-    stats[name] = len(me.polygons)
+    ob.data.polygons.foreach_set("use_smooth", [True] * len(ob.data.polygons))
+    bv = ob.modifiers.new("bevel", "BEVEL")
+    bv.width = w; bv.segments = seg; bv.limit_method = "ANGLE"; bv.angle_limit = math.radians(40)
+    bv.harden_normals = True; bv.use_clamp_overlap = True
+    bpy.ops.object.modifier_apply(modifier="bevel")
+
+MATERIALS = {k: make_material(k, v) for k, v in MATS.items() if GEO[k]["f"]}
+objs = {}
+for name, g in GEO.items():
+    if g["f"]:
+        objs[name] = make_object(name, name, g)
+        if name in BEVEL:
+            apply_bevel(objs[name], *BEVEL[name])
+
+# ---------------------------------------------------------------------------- hidden-face culling
+# Faces nobody can see (box bottoms resting on other geometry, faces buried inside walls, anything facing
+# down at or below the lawn) waste lightmap atlas space and download size. A face goes if every sample
+# point just in front of it lies inside solid geometry: rays cast from it in all directions hit back faces.
+from mathutils.bvhtree import BVHTree
+import numpy as np
+
+def scene_bvh():
+    verts, polys = [], []
+    for name, ob in objs.items():
+        if name in NO_OCCLUDE:
+            continue
+        me = ob.data; base = len(verts)
+        co = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", co)
+        verts.extend(map(tuple, co.reshape(-1, 3)))
+        polys.extend([base + i for i in p.vertices] for p in me.polygons)
+    return BVHTree.FromPolygons(verts, polys, epsilon=0.0)
+
+RAY_DIRS = [Vector(d).normalized() for d in ((1, .013, .007), (-1, -.011, .009), (.008, 1, .012), (-.012, -1, -.006),
+                                              (.009, -.007, 1), (-.006, .011, -1), (1, 1, 1), (-1, 1, -1))]
+
+def inside(bvh, p):
+    for d in RAY_DIRS:
+        loc, nrm, idx, dist = bvh.ray_cast(p, d, 600.0)
+        if loc is None or nrm.dot(d) <= 0.0:
+            return False
+    return True
+
+def cull_hidden(bvh, ob):
+    me = ob.data
+    bm = bmesh.new(); bm.from_mesh(me)
+    dead = []
+    for f in bm.faces:
+        n = f.normal
+        if n.z < -0.7 and max(v.co.z for v in f.verts) <= G0 + 0.002:
+            dead.append(f); continue
+        c = f.calc_center_median()
+        vs = f.verts if len(f.verts) <= 4 else [f.verts[i * len(f.verts) // 4] for i in range(4)]
+        pts = [c] + [v.co.lerp(c, 0.2) for v in vs]
+        if all(inside(bvh, q + n * 0.003) for q in pts):
+            dead.append(f)
+    bmesh.ops.delete(bm, geom=dead, context="FACES")
+    bm.to_mesh(me); bm.free(); me.update()
+    return len(dead)
+
+bvh = scene_bvh()
+culled = {}
+for name, ob in objs.items():
+    if name in NO_OCCLUDE or name in ("crystal",):
+        continue
+    culled[name] = cull_hidden(bvh, ob)
+print("hidden faces removed:", {k: v for k, v in culled.items() if v}, "total", sum(culled.values()))
+
+# ---------------------------------------------------------------------------- lightmap atlases
+def split_object(ob, keep_region):
+    """Copy ob, keeping only faces of keep_region ('in'/'out'); returns the new object (or None if empty)."""
+    me = ob.data.copy(); me.name = ob.name + "_" + keep_region
+    bm = bmesh.new(); bm.from_mesh(me)
+    dead = [f for f in bm.faces if ("in" if is_indoor(f.calc_center_median()) else "out") != keep_region]
+    bmesh.ops.delete(bm, geom=dead, context="FACES")
+    bm.to_mesh(me); bm.free()
+    if not me.polygons:
+        bpy.data.meshes.remove(me); return None
+    o2 = bpy.data.objects.new(me.name, me); scene.collection.objects.link(o2)
+    return o2
+
+def unwrap_lm(ob, res):
+    me = ob.data
+    lm = me.uv_layers.new(name="LM")
+    me.uv_layers.active = lm
+    bpy.context.view_layer.objects.active = ob
+    for o in scene.objects: o.select_set(o is ob)
+    bpy.ops.object.mode_set(mode="EDIT"); bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(angle_limit=math.radians(60), island_margin=4.0 / res, area_weight=0.0, scale_to_bounds=False)
+    bpy.ops.uv.pack_islands(margin_method="FRACTION", margin=6.0 / res, rotate=True)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    me.uv_layers.active = me.uv_layers["UVMap"]
+    me.uv_layers["UVMap"].active_render = True
+
+def area_split(ob):
+    a = {"in": 0.0, "out": 0.0}
+    for p in ob.data.polygons:
+        a["in" if is_indoor(p.center) else "out"] += p.area
+    return a
+
+def pick_res(texels):
+    need = math.sqrt(texels / PACK_EFF)
+    r = 256
+    while r < MAX_RES and r < need * 0.85:
+        r *= 2
+    return r
+
+LIGHTMAP = {}          # object name -> atlas resolution
+LM_INFO = {}
+for name in sorted(LIGHTMAPPED):
+    ob = objs.get(name)
+    if ob is None or not ob.data.polygons:
+        continue
+    a = area_split(ob)
+    far = name == "grass_far"
+    d_in, d_out = (DENSITY_FAR, DENSITY_FAR) if far else (DENSITY_IN, DENSITY_OUT)
+    demand = a["in"] / d_in ** 2 + a["out"] / d_out ** 2
+    parts = [(ob, a["in"] / d_in ** 2 + a["out"] / d_out ** 2)]
+    # mixed materials over one atlas: give the interior its own atlas at interior density
+    if not far and a["in"] > 1 and a["out"] > 1 and demand / PACK_EFF > MAX_RES ** 2 * 0.25:
+        o_in = split_object(ob, "in"); o_out = split_object(ob, "out")
+        bpy.data.objects.remove(ob)
+        o_out.name = name; o_out.data.name = name
+        o_in.name = name + "_in"; o_in.data.name = name + "_in"
+        objs[name] = o_out; objs[name + "_in"] = o_in
+        parts = [(o_out, a["out"] / d_out ** 2), (o_in, a["in"] / d_in ** 2)]
+    for o, tex in parts:
+        res = pick_res(tex)
+        unwrap_lm(o, res)
+        LIGHTMAP[o.name] = res
+        dens = math.sqrt(sum(p.area for p in o.data.polygons) / (res * res * PACK_EFF))
+        LM_INFO[o.name] = dict(res=res, area_m2=round(sum(p.area for p in o.data.polygons), 1),
+                               cm_per_texel=round(dens * 100, 2), material=name)
+for k, v in sorted(LM_INFO.items(), key=lambda kv: -kv[1]["res"]):
+    print(f"  lightmap {k:18s} {v['res']:5d}px  {v['area_m2']:8.1f} m2  ~{v['cm_per_texel']:.2f} cm/texel")
+print("lightmap texels total: %.1f M" % (sum(r * r for r in LIGHTMAP.values()) / 1e6))
+stats = {k: len(o.data.polygons) for k, o in objs.items()}
 
 print("faces per material:", stats, "total:", sum(stats.values()))
 
@@ -925,4 +1067,6 @@ def glb_to_embedded_gltf(src, dst):
 glb_to_embedded_gltf(os.path.join(OUT, "mansion.glb"), os.path.join(SITE, "mansion.json"))
 with open(os.path.join(SITE, "scene_meta.json"), "w") as fh:
     json.dump({"lights": LIGHTS, "units": "metres, Blender Z-up (convert to three: x, z, -y)"}, fh, indent=1)
+with open(os.path.join(OUT, "lightmaps.json"), "w") as fh:
+    json.dump(LM_INFO, fh, indent=1)
 print("lights:", len(LIGHTS))
