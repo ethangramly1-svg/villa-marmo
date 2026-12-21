@@ -28,3 +28,9 @@ cd site && python -m http.server 8000
 ```
 
 Then open http://localhost:8000.
+
+## Live site (GitHub Pages)
+
+`.github/workflows/pages.yml` deploys `site/` to GitHub Pages on every push to `main`.
+One-time setup: in the repository's **Settings → Pages**, set **Source** to **GitHub Actions**.
+The site is then served at https://ethangramly1-svg.github.io/villa-marmo/
