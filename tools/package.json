@@ -1,0 +1,7 @@
+{
+  "name": "villa-marmo-tools",
+  "private": true,
+  "type": "module",
+  "description": "Verification tools: chapter screenshots and fps in a real GPU browser",
+  "devDependencies": { "puppeteer-core": "^24.0.0" }
+}
