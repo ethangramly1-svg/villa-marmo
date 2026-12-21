@@ -388,7 +388,8 @@ renderer.compile(scene, camera);
 
 // ---------------------------------------------------------------- smooth scrolling
 // Lenis turns stepped mouse-wheel input into one continuous glide; the camera reads the smoothed value.
-const lenis = new Lenis({ lerp: 0.075, wheelMultiplier: 0.85, smoothWheel: true, syncTouch: false, autoRaf: false });
+// Low wheel multiplier + soft lerp: each notch of the wheel moves the page a little and glides.
+const lenis = new Lenis({ lerp: 0.06, wheelMultiplier: 0.5, smoothWheel: true, syncTouch: false, autoRaf: false });
 
 const sections = [...document.querySelectorAll('#tour > section')];
 const cards = sections.map(s => s.querySelector('.card'));
@@ -397,26 +398,29 @@ const nav = document.getElementById('nav');
 const rail = document.getElementById('rail');
 nav.innerHTML = names.slice(1).map((n, i) => `<a href="#" data-i="${i + 1}">${n}</a>`).join('');
 rail.innerHTML = names.map((n, i) => `<button type="button" data-i="${i}" aria-label="${n}"><i></i></button>`).join('');
-const goTo = i => lenis.scrollTo(sections[i].offsetTop + (i ? innerHeight * 0.02 : 0), { duration: reduce ? 0.01 : 2.4 });
+const goTo = i => lenis.scrollTo(sections[i].offsetTop + (i ? innerHeight * 0.02 : 0), { duration: reduce ? 0.01 : 3.2 });
 nav.addEventListener('click', e => { const a = e.target.closest('a'); if (a) { e.preventDefault(); goTo(+a.dataset.i); } });
 rail.addEventListener('click', e => { const b = e.target.closest('button'); if (b) goTo(+b.dataset.i); });
 document.getElementById('again').addEventListener('click', () => goTo(0));
 
-const ease = s => 0.5 - 0.5 * Math.cos(Math.PI * s);   // gentle sine in/out, no sudden starts
+// Scroll sets a target "tour position" u (chapter index + progress to the next stop); the camera then
+// travels toward it at a steady cruise speed (see follow()), so the pace never jumps with the wheel.
+const N_STOPS = stopKnots.length - 1;
+function costForU(u) {
+  u = Math.min(N_STOPS, Math.max(0, u));
+  const i = Math.min(N_STOPS - 1, Math.floor(u));
+  const a = costAtKnot(stopKnots[i]), b = costAtKnot(stopKnots[i + 1]);
+  return a + (u - i) * (b - a);
+}
 function scrollState(y) {
   let i = 0;
   while (i < sections.length - 1 && y >= sections[i + 1].offsetTop) i++;
   const top = sections[i].offsetTop;
   const span = i < sections.length - 1 ? sections[i + 1].offsetTop - top : 1;
   const f = Math.min(1, Math.max(0, (y - top) / span));
-  let c;
-  if (i >= stopKnots.length - 1) c = costAtKnot(stopKnots[stopKnots.length - 1]);
-  else {
-    const s = Math.min(1, Math.max(0, (f - 0.28) / 0.72));
-    const a = costAtKnot(stopKnots[i]), b = costAtKnot(stopKnots[i + 1]);
-    c = a + ease(s) * (b - a);
-  }
-  return { i, f, c };
+  // linear, not eased: the speed through a move is constant; the follower adds the gentle start/stop
+  const u = i >= N_STOPS ? N_STOPS : i + Math.min(1, Math.max(0, (f - 0.28) / 0.72));
+  return { i, f, u, c: costForU(u) };
 }
 
 let cur = -1;
@@ -437,7 +441,25 @@ function updateUI(st) {
 const mouse = new THREE.Vector2(), mouseS = new THREE.Vector2();
 addEventListener('pointermove', e => { mouse.set(e.clientX / innerWidth - 0.5, e.clientY / innerHeight - 0.5); });
 
-let cShown = scrollState(scrollY).c;
+let uShown = scrollState(scrollY).u, uVel = 0, cShown = costForU(uShown);
+// Constant-speed follower: ease up to a cruise speed, hold it, then settle softly onto the stop. The
+// cruise is one steady visual speed (metres + turning, as `cost` measures it) for every move, so each
+// takes its length / SPEED seconds, kept within 4.5-11 s. Long jumps from the menu finish in ~9 s.
+const SPEED = 7, RAMP = 1.4;              // visual units per second; seconds to reach cruise speed
+const MOVE_S = Array.from({ length: N_STOPS }, (_, i) =>
+  Math.min(11, Math.max(4.5, (costForU(i + 1) - costForU(i)) / SPEED)));
+function follow(target, dt) {
+  if (reduce) { uShown = target; uVel = 0; return; }
+  const gap = target - uShown;
+  const seg = Math.min(N_STOPS - 1, Math.max(0, Math.floor(uShown + (gap < 0 ? -1e-6 : 0))));
+  const cruise = 1 / MOVE_S[seg];          // stops per second on this move
+  const vMax = Math.max(cruise, Math.abs(gap) / 9);
+  const want = Math.max(-vMax, Math.min(vMax, gap * 1.1));   // proportional near the end = soft landing
+  const dv = vMax / RAMP * dt;
+  uVel += Math.max(-dv, Math.min(dv, want - uVel));
+  const next = uShown + uVel * dt;
+  if ((target - next) * gap < 0) { uShown = target; uVel = 0; } else uShown = next;   // never overshoot
+}
 let inShade = 0;
 const tgt = new THREE.Vector3(), side = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3();
 const timer = new THREE.Timer();
@@ -456,7 +478,8 @@ function frame(now) {
   lenis.raf(now);
   const st = scrollState(lenis.scroll);
   updateUI(st);
-  cShown += (st.c - cShown) * (1 - Math.exp(-dt * 7));
+  follow(st.u, dt);
+  cShown = costForU(uShown);
   place(cShown);
   focusD += (camera.position.distanceTo(tgt) - focusD) * (1 - Math.exp(-dt * 4));
   // a little look-around with the pointer (off when the system asks for reduced motion)
@@ -511,7 +534,8 @@ addEventListener('resize', () => {
 });
 
 // for automated checks: jump straight to a scroll position without smoothing
-window.__tour = { THREE, sections, lenis, scene, camera, renderer, jump(y) { lenis.scrollTo(y, { immediate: true }); cShown = scrollState(y).c; } };
+window.__tour = { THREE, sections, lenis, scene, camera, renderer, jump(y) { lenis.scrollTo(y, { immediate: true }); uShown = scrollState(y).u; uVel = 0; cShown = costForU(uShown); },
+  get follow() { return { u: uShown, v: uVel, target: scrollState(lenis.scroll).u, reduce, moveSeconds: MOVE_S }; } };
 
 requestAnimationFrame(frame);
 setTimeout(() => document.getElementById('loader').classList.add('done'), 150);
