@@ -7,7 +7,7 @@
  },
  "fabric_cream": {
   "res": 1024,
-  "area_m2": 267.5,
+  "area_m2": 265.5,
   "cm_per_texel": 2.15,
   "material": "fabric_cream"
  },
@@ -19,8 +19,8 @@
  },
  "fabric_sand": {
   "res": 1024,
-  "area_m2": 170.4,
-  "cm_per_texel": 1.72,
+  "area_m2": 168.8,
+  "cm_per_texel": 1.71,
   "material": "fabric_sand"
  },
  "grass": {
@@ -55,8 +55,8 @@
  },
  "marble_dark_in": {
   "res": 2048,
-  "area_m2": 349.3,
-  "cm_per_texel": 1.23,
+  "area_m2": 309.6,
+  "cm_per_texel": 1.16,
   "material": "marble_dark"
  },
  "marble_floor": {
@@ -73,14 +73,14 @@
  },
  "marble_white_in": {
   "res": 4096,
-  "area_m2": 2282.5,
+  "area_m2": 2282.4,
   "cm_per_texel": 1.57,
   "material": "marble_white"
  },
  "metal_black": {
   "res": 1024,
-  "area_m2": 192.7,
-  "cm_per_texel": 1.83,
+  "area_m2": 190.3,
+  "cm_per_texel": 1.82,
   "material": "metal_black"
  },
  "paving": {
@@ -116,7 +116,7 @@
  "props_gloss": {
   "res": 256,
   "area_m2": 2.2,
-  "cm_per_texel": 0.79,
+  "cm_per_texel": 0.78,
   "material": "props_gloss"
  },
  "teak": {
@@ -139,8 +139,8 @@
  },
  "walnut": {
   "res": 1024,
-  "area_m2": 161.1,
-  "cm_per_texel": 1.67,
+  "area_m2": 159.5,
+  "cm_per_texel": 1.66,
   "material": "walnut"
  }
 }

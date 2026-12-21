@@ -7,3 +7,4 @@ __pycache__/
 blender/out/lm_png/
 blender/out/lm_ktx/
 blender/out/*.log
+blender/assets/

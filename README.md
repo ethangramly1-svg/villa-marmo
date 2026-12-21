@@ -13,8 +13,10 @@ Live site: https://ethangramly1-svg.github.io/villa-marmo/
    trees (branches plus thousands of leaf cards), bevels every edge, and unwraps a second "LM" UV map
    for lightmaps. It writes `blender/out/mansion.blend` and `.glb`, plus `site/scene_meta.json`
    (chandelier, fire and pool light positions).
-3. `blender/bake_lighting.py` sets up Blender's multiple-scattering sky, a matching sun and the interior
-   lights, bakes diffuse lighting (direct + bounced) for every surface with Cycles, denoises each map
+3. `blender/bake_lighting.py` lights the scene with a real sky photo (Poly Haven HDRI, turned so its
+   sun keeps the design's compass direction, the sun painted out and replaced by a sharp sun lamp at the
+   photo's measured strength, capped at 4.5x the sky) or, without the download, Blender's
+   multiple-scattering sky; plus the interior lights. It bakes diffuse lighting (direct + bounced) for every surface with Cycles, denoises each map
    with Intel Open Image Denoise's lightmap filter, and stores foliage lighting per vertex.
    Outputs: `site/lm/*.webp` + `site/lm/lm.json`, `blender/out/sky_raw.jpg`, `blender/out/mansion_baked.blend` and `.glb`.
 4. `blender/pack_model.py` compresses the model with gltfpack (meshopt), embeds it as `site/mansion.json`,
@@ -30,7 +32,8 @@ scroll-linked camera, adaptive resolution), `vendor/three` (Three.js r186, MIT) 
 pip install bpy numpy pillow oidn      # bpy needs Python 3.13
 npm install -g gltfpack
 (cd tools && npm install)                         # KTX2 encoder (WASM) and the screenshot tool
-python blender/make_textures.py
+python blender/fetch_assets.py                   # ~57 MB of CC0 scans + sky photo from Poly Haven (optional)
+python blender/make_textures.py                   # tints the scans to the design palette (procedural without them)
 python blender/build_mansion.py                  # ~10 s: geometry, hidden-face culling, lightmap UVs
 QUALITY=draft python blender/bake_lighting.py   # ~40 s on a GPU, then automatic checks
 python blender/build_mansion.py                  # removes faces the draft found sealed (never lit)

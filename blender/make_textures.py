@@ -1,7 +1,7 @@
 """Generate tileable material textures for the mansion (marble, travertine, wood, grass, hedge, tiles)."""
 import numpy as np
 from PIL import Image, ImageFilter
-import os
+import os, shutil
 OUT = os.path.join(os.path.dirname(__file__), "textures")
 rng = np.random.default_rng(7)
 
@@ -287,3 +287,88 @@ for k in range(28):
                    fill=(int(c[0] * g), int(c[1] * g), int(c[2] * g), 255))
 im.save(os.path.join(OUT, "flower_card.png"))
 print("prop and garden textures ok")
+
+# ---------------------------------------------------------------------------
+# Scanned materials (Poly Haven, CC0; fetch_assets.py downloads them to blender/assets/).
+# When present they replace the procedural textures above. Each scan is tinted, in linear light, to
+# the mean colour of the procedural texture it replaces, so the house keeps its designed palette while
+# gaining real stone and wood detail. Without the downloads the procedural textures stay.
+# ---------------------------------------------------------------------------
+ASSETS = os.path.join(os.path.dirname(__file__), "assets")
+
+def to_lin(a):
+    return np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
+
+def to_srgb(a):
+    a = np.clip(a, 0, 1)
+    return np.where(a <= 0.0031308, a * 12.92, 1.055 * a ** (1 / 2.4) - 0.055)
+
+def load_rgb(path, size):
+    return np.asarray(Image.open(path).convert("RGB").resize((size, size), Image.LANCZOS)) / 255.0
+
+def scanned(ours, ph, size=1024, contrast=1.0, mode="channel", colour=True, edit=None, normal_edit=None,
+            nsize=None, q=88):
+    diff, nor = (os.path.join(ASSETS, f"{ph}_{k}.jpg") for k in ("diff", "nor"))
+    if not (os.path.exists(diff) and os.path.exists(nor)):
+        return False
+    if colour:
+        target = to_lin(load_rgb(os.path.join(OUT, ours + ".jpg"), 64)).reshape(-1, 3).mean(0)
+        a = to_lin(load_rgb(diff, size)); m = a.reshape(-1, 3).mean(0)
+        if mode == "luma":
+            # keep the scan's light/dark structure but take the colour from the design (a kept lawn,
+            # not the scan's autumn leaves); a quarter of the scan's own colour variation survives
+            L = a @ np.array([0.2126, 0.7152, 0.0722]); rel = (L / L.mean()) ** contrast
+            chroma = (a / m) / (L / L.mean() + 1e-4)[..., None]
+            out = target * rel[..., None] * np.clip(chroma, 0.3, 3) ** 0.25
+        else:
+            out = target * (a / m) ** contrast
+        out *= target / out.reshape(-1, 3).mean(0)            # land exactly on the design's mean colour
+        if edit is not None:
+            out = edit(out)
+        save(to_srgb(out), ours + ".jpg", q)
+    n = load_rgb(nor, nsize or size)          # noisy scanned normals are costly: 512 where 4-6 mm/px is plenty
+    if normal_edit is not None:
+        n = normal_edit(n)
+    save(n, ours + "_n.jpg", 92)
+    print("scanned", ours, "<-", ph)
+    return True
+
+# teak decking: the scan is plain veneer, so cut the same 8 boards per tile as the procedural deck
+def teak_boards(col):
+    yy = np.mgrid[0:col.shape[0], 0:col.shape[1]][0] / col.shape[0]
+    gap = (np.abs((yy * 8) % 1 - 0.5) > 0.472)[..., None]       # ~9 mm joints, visible from the balcony
+    shade = 1 + 0.11 * np.sin(np.floor(yy * 8) * 2.4)[..., None]   # boards differ in tone, as real decks do
+    return np.where(gap, col * 0.2, col * shade)
+
+def teak_board_normals(n):
+    yy = np.mgrid[0:n.shape[0], 0:n.shape[1]][0] / n.shape[0]
+    f = (yy * 8) % 1
+    groove = normal_from_height(np.where(np.abs(f - 0.5) > 0.472, -1.0, 0.0), 2.5)
+    return np.where((np.abs(f - 0.5) > 0.455)[..., None], groove, n)
+
+# paving: the granite scan's own joints vanish once lightened, so cut the design's 1 x 2 m slabs
+# (4 x 2 per 4 m tile) into it, as crisp shallow joints
+def paving_joints(col):
+    yy, xx = np.mgrid[0:col.shape[0], 0:col.shape[1]] / col.shape[0]
+    j = ((xx * 4) % 1 < 0.010) | ((yy * 2) % 1 < 0.005)
+    return np.where(j[..., None], col * 0.55, col)
+
+def paving_joint_normals(n):
+    yy, xx = np.mgrid[0:n.shape[0], 0:n.shape[1]] / n.shape[0]
+    h = np.where(((xx * 4) % 1 < 0.012) | ((yy * 2) % 1 < 0.006), -1.0, 0.0)
+    h = np.asarray(Image.fromarray(((h + 1) * 127).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1.0))) / 127.0 - 1
+    g = normal_from_height(h, 3)
+    near = (((xx * 4) % 1 < 0.03) | ((xx * 4) % 1 > 0.985) | ((yy * 2) % 1 < 0.015) | ((yy * 2) % 1 > 0.993))
+    return np.where(near[..., None], g, n)
+
+if os.path.isdir(ASSETS):
+    # the far lawn keeps the procedural texture: a 2 m scan tiled at 11 m would look coarse
+    for k in ("grass.jpg", "grass_n.jpg"):
+        shutil.copyfile(os.path.join(OUT, k), os.path.join(OUT, k.replace("grass", "grass_far")))
+    scanned("travertine", "marble_01", contrast=0.9)
+    scanned("paving", "granite_tile", contrast=0.75, edit=paving_joints, normal_edit=paving_joint_normals)
+    scanned("walnut", "wood_table_001", contrast=0.8)
+    scanned("teak", "black_walnut_veneer_01", contrast=1.6, edit=teak_boards, normal_edit=teak_board_normals)
+    scanned("grass", "leafy_grass", contrast=0.85, mode="luma", nsize=512)
+    scanned("gravel", "gravel_floor_02", contrast=1.0, nsize=512)
+    scanned("plaster", "painted_plaster_wall", colour=False, nsize=512)     # walls stay flat white; relief only

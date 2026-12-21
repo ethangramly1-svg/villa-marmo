@@ -24,18 +24,19 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 
 # ----------------------------------------------------------------------------
-# Materials: name -> (texture or colour, roughness, metallic, uv tile in metres, extras)
+# Materials: name -> (texture or colour, roughness, metallic, uv tile in metres, extras). With the scans from
+# fetch_assets.py, tiles match their real size (travertine/walnut 1.5 m, gravel 2 m; paving keeps its 1 x 2 m slab grid).
 # ----------------------------------------------------------------------------
 MATS = {
     "marble_white": dict(tex="marble_white.jpg", rough=0.18, tile=3.0),
     "marble_floor": dict(tex="marble_white.jpg", rough=0.08, tile=2.4),
     "marble_dark":  dict(tex="marble_dark.jpg", rough=0.12, tile=3.0),
-    "travertine":   dict(tex="travertine.jpg", normal="travertine_n.jpg", rough=0.6, tile=1.6),
+    "travertine":   dict(tex="travertine.jpg", normal="travertine_n.jpg", rough=0.6, tile=1.5),
     "paving":       dict(tex="paving.jpg", normal="paving_n.jpg", rough=0.7, tile=4.0),
-    "walnut":       dict(tex="walnut.jpg", normal="walnut_n.jpg", rough=0.45, tile=1.2),
+    "walnut":       dict(tex="walnut.jpg", normal="walnut_n.jpg", rough=0.45, tile=1.5),
     "teak":         dict(tex="teak.jpg", normal="teak_n.jpg", rough=0.6, tile=1.6),
-    "grass":        dict(tex="grass.jpg", normal="grass_n.jpg", rough=0.95, tile=11.0),
-    "grass_far":    dict(tex="grass.jpg", normal="grass_n.jpg", rough=0.95, tile=11.0),
+    "grass":        dict(tex="grass.jpg", normal="grass_n.jpg", rough=0.95, tile=3.0),
+    "grass_far":    dict(tex="grass_far.jpg", normal="grass_far_n.jpg", rough=0.95, tile=11.0),
     "hedge":        dict(tex="hedge.jpg", normal="hedge_n.jpg", rough=0.9, tile=1.2),
     "pool_tile":    dict(tex="pool_tile.jpg", normal="pool_tile_n.jpg", rough=0.3, tile=1.2),
     "plaster":      dict(col=(0.93, 0.92, 0.90), normal="plaster_n.jpg", rough=0.85, tile=1.5),
@@ -59,7 +60,7 @@ MATS = {
     # props share one colour-swatch texture: each face's UVs point at one swatch (books, towels, ceramics)
     "props":        dict(tex="palette.png", rough=0.75, lm=True),
     "props_gloss":  dict(tex="palette.png", rough=0.2, lm=True),
-    "gravel":       dict(tex="gravel.jpg", normal="gravel_n.jpg", rough=0.9, tile=1.4, lm=True),
+    "gravel":       dict(tex="gravel.jpg", normal="gravel_n.jpg", rough=0.9, tile=2.0, lm=True),
     "grass_tufts":  dict(tex="grass_tuft.png", rough=0.8, cards=True),
     "flower_cards": dict(tex="flower_card.png", rough=0.7, cards=True),
 }

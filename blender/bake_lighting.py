@@ -91,16 +91,62 @@ VERTEX = ["leaves_broad", "leaves_olive", "leaves_cypress", "bark", "flowers", "
 # ---------------------------------------------------------------- sky
 world = bpy.data.worlds.new("Sky"); sc.world = world; world.use_nodes = True
 wn = world.node_tree
-sky = wn.nodes.new("ShaderNodeTexSky")
-sky.sky_type = "MULTIPLE_SCATTERING"
-elev = math.asin(SUN_DIR.z)
-sky.sun_elevation = elev
-sky.sun_disc = False
-wn.links.new(sky.outputs[0], wn.nodes["Background"].inputs[0])
+
+# A real sky photo (HDRI from fetch_assets.py) when present, else Blender's physical sky. The photo's sun
+# is painted out: the sharp sun lamp below gives the direct light (clean shadows at low sample counts),
+# at the strength the photo itself measured, and the sun direction becomes the photo's own sun.
+HDRI_PATH = None
+_assets = os.path.join(HERE, "assets", "assets.json")
+if os.environ.get("HDRI", "1") != "0" and os.path.exists(_assets):
+    _p = os.path.join(HERE, "assets", json.load(open(_assets))["hdri"])
+    HDRI_PATH = _p if os.path.exists(_p) else None
+SUN_RATIO = None                                   # measured sun : sky horizontal irradiance
+
+if HDRI_PATH:
+    hdri_src = bpy.data.images.load(HDRI_PATH)
+    hw, hh = hdri_src.size
+    px = np.array(hdri_src.pixels[:], dtype=np.float32).reshape(hh, hw, 4)[::-1].copy()   # top row first
+    lum = px[..., :3] @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+    py_, px_ = np.unravel_index(np.argmax(lum), lum.shape)
+    yy, xx = np.mgrid[0:hh, 0:hw]
+    ddx = np.abs(xx - px_); ddx = np.minimum(ddx, hw - ddx)
+    rdeg = np.hypot(ddx, yy - py_) * 360.0 / hw                       # rough angular distance (fine near the sun)
+    ring = (rdeg > 3.0) & (rdeg < 5.0)
+    fill = np.median(px[ring][:, :3], axis=0)
+    core = (rdeg < 3.0) & (lum > 8.0 * float(fill @ np.array([0.2126, 0.7152, 0.0722])))
+    lat = (0.5 - (np.arange(hh) + 0.5) / hh) * np.pi
+    dom = (np.cos(lat) * (2 * np.pi / hw) * (np.pi / hh))[:, None]          # solid angle per pixel
+    up = np.clip(np.sin(lat), 0, None)[:, None]
+    excess = np.clip(lum - float(fill @ np.array([0.2126, 0.7152, 0.0722])), 0, None)
+    E_sun_h = float((excess * core * dom * up).sum())
+    px[core, :3] = fill
+    E_sky_h = float(((px[..., :3] @ np.array([0.2126, 0.7152, 0.0722], np.float32)) * dom * up)[:hh // 2].sum())
+    SUN_RATIO = E_sun_h / max(E_sky_h, 1e-6)
+    hdri_nosun = bpy.data.images.new("sky_nosun", hw, hh, alpha=True, float_buffer=True)
+    hdri_nosun.pixels.foreach_set(px[::-1].ravel())
+    hdri_nosun.pack()
+    log(f"HDRI {os.path.basename(HDRI_PATH)}: sun painted out ({int(core.sum())} px), "
+        f"measured sun/sky horizontal irradiance {SUN_RATIO:.2f}")
+    env = wn.nodes.new("ShaderNodeTexEnvironment"); env.image = hdri_nosun
+    tco = wn.nodes.new("ShaderNodeTexCoord"); mapn = wn.nodes.new("ShaderNodeMapping")
+    wn.links.new(tco.outputs["Generated"], mapn.inputs["Vector"])
+    wn.links.new(mapn.outputs["Vector"], env.inputs["Vector"])
+    wn.links.new(env.outputs["Color"], wn.nodes["Background"].inputs[0])
+else:
+    sky = wn.nodes.new("ShaderNodeTexSky")
+    sky.sky_type = "MULTIPLE_SCATTERING"
+    elev = math.asin(SUN_DIR.z)
+    sky.sun_elevation = elev
+    sky.sun_disc = False
+    wn.links.new(sky.outputs[0], wn.nodes["Background"].inputs[0])
+
+def set_disc(on):
+    if HDRI_PATH: env.image = hdri_src if on else hdri_nosun
+    else: sky.sun_disc = on
 
 def render_sky(w, h, disc, path=None):
     """Render the world alone through an equirectangular camera; returns float RGB (top row first)."""
-    sky.sun_disc = disc
+    set_disc(disc)
     hidden = []
     for o in sc.objects:
         if not o.hide_render:
@@ -123,7 +169,7 @@ def render_sky(w, h, disc, path=None):
     sc.cycles.samples = keep
     for o in hidden: o.hide_render = False
     bpy.data.objects.remove(cam)
-    sky.sun_disc = False
+    set_disc(False)
     return a
 
 def equirect_dirs(w, h):
@@ -136,21 +182,36 @@ def equirect_dirs(w, h):
 # find the sun_rotation that puts the sun at SUN_DIR's azimuth (convention-proof). The probe uses a
 # large, bright sun disc so the brightest pixel is the sun itself, not the glow along the horizon.
 def find_sun():
-    keep = sky.sun_size, sky.sun_intensity
-    sky.sun_size = math.radians(4.0); sky.sun_intensity = 50.0
     pw, ph = 1024, 512
-    img = render_sky(pw, ph, True).sum(-1)
-    sky.sun_size, sky.sun_intensity = keep
+    if HDRI_PATH:
+        img = render_sky(pw, ph, True).sum(-1)               # the photo's own (unclipped) sun
+    else:
+        keep = sky.sun_size, sky.sun_intensity
+        sky.sun_size = math.radians(4.0); sky.sun_intensity = 50.0
+        img = render_sky(pw, ph, True).sum(-1)
+        sky.sun_size, sky.sun_intensity = keep
     dirs = equirect_dirs(pw, ph)
     m = img >= img.max() * 0.9                   # centroid of the disc core
     v = (dirs[m] * img[m][:, None]).sum(0)
     return Vector(v).normalized()
 
 want_az = math.atan2(SUN_DIR.y, SUN_DIR.x)
-sky.sun_rotation = 0.0
-got = find_sun()
-sky.sun_rotation = math.atan2(got.y, got.x) - want_az    # azimuth decreases as sun_rotation increases
-SKY_SUN = find_sun()
+if HDRI_PATH:
+    # turn the photo about the vertical so its sun sits at SUN_DIR's azimuth (keeps the compositions);
+    # the elevation is the photo's own, so SUN_DIR takes it (shadows match the sky you see)
+    got = find_sun()
+    for sign in (1, -1):
+        mapn.inputs["Rotation"].default_value[2] = sign * (want_az - math.atan2(got.y, got.x))
+        SKY_SUN = find_sun()
+        if abs(math.remainder(math.atan2(SKY_SUN.y, SKY_SUN.x) - want_az, 2 * math.pi)) < math.radians(1.0):
+            break
+    SUN_DIR = SKY_SUN.copy()
+    log(f"HDRI sun elevation {math.degrees(math.asin(SUN_DIR.z)):.1f} deg")
+else:
+    sky.sun_rotation = 0.0
+    got = find_sun()
+    sky.sun_rotation = math.atan2(got.y, got.x) - want_az    # azimuth decreases as sun_rotation increases
+    SKY_SUN = find_sun()
 log("sun check: wanted", tuple(round(v, 3) for v in SUN_DIR), "sky sun at", tuple(round(v, 3) for v in SKY_SUN))
 
 # full sky panorama for the website + horizontal sky irradiance
@@ -166,6 +227,9 @@ log("horizontal sky irradiance", round(E_sky, 4))
 
 # ---------------------------------------------------------------- lights
 sun_data = bpy.data.lights.new("SUN", "SUN")
+if SUN_RATIO is not None:
+    SUN_TO_SKY = min(4.5, max(2.0, SUN_RATIO))          # the photo's own sun, capped at 4.5 so shade keeps listing-photo fill
+    log("sun/sky ratio from the photo", round(SUN_RATIO, 2), "-> using", round(SUN_TO_SKY, 2))
 sun_data.energy = SUN_TO_SKY * E_sky / max(SUN_DIR.z, 0.05)
 sun_data.angle = math.radians(0.6)
 sun = bpy.data.objects.new("SUN", sun_data); sc.collection.objects.link(sun)
@@ -257,7 +321,8 @@ for o in sorted(sc.objects, key=lambda o: o.name):
         _sh.update(o.name.encode()); _sh.update(mesh_hash(o).encode())
     elif o.type == "LIGHT":
         _sh.update(repr((o.name, tuple(o.location), tuple(o.rotation_euler), o.data.energy, tuple(o.data.color))).encode())
-_sh.update(repr((SAMPLES, sc.cycles.max_bounces, sc.cycles.diffuse_bounces, SUN_DIR[:], SUN_TO_SKY, LIGHTMAP)).encode())
+_sh.update(repr((SAMPLES, sc.cycles.max_bounces, sc.cycles.diffuse_bounces, SUN_DIR[:], SUN_TO_SKY, LIGHTMAP,
+                 os.path.basename(HDRI_PATH) if HDRI_PATH else "physical-sky")).encode())
 SCENE_HASH = _sh.hexdigest()[:12]
 log("scene hash", SCENE_HASH)
 

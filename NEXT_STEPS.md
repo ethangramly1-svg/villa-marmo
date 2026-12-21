@@ -35,6 +35,18 @@ Notes for the next session working through `GPU_REALISM_PROMPT.md` on this PC
   chapter stops, film grain and a vignette (DOF and vignette are off under reduced motion), phone-sized
   lightmaps, and an error screen.
 
+## Scanned materials, sky photo and scroll pacing (2026-12-21)
+
+- `blender/fetch_assets.py` downloads CC0 scans from Poly Haven into `blender/assets/` (git-ignored):
+  travertine <- marble_01, paving <- granite_tile, walnut <- wood_table_001, teak <- black_walnut_veneer_01
+  (plank joints drawn on), lawn <- leafy_grass (luminance only, so no autumn leaves), gravel <-
+  gravel_floor_02, plaster relief <- painted_plaster_wall. Poly Haven has no white veined or black
+  marble, so the marbles stay procedural. The far lawn keeps the procedural texture.
+- Sky: rustig_koppie_puresky (clear, sun 28 deg). kloofendal_38d_partly_cloudy was tried first and made
+  every view look overcast (its sun is only 1.1x the sky light through haze).
+- Scroll: the camera follows the scroll at one steady visual speed (app.js `follow()`, `SPEED`), so
+  wheel flicks no longer make it race. `tools/scrolltest.mjs` measures it.
+
 ## Not done
 
 1. **KTX2 (done for lightmaps).** All 24 lightmaps are KTX2 on desktop and phone via the native
