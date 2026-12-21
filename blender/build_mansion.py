@@ -28,14 +28,15 @@ MATS = {
     "marble_white": dict(tex="marble_white.jpg", rough=0.18, tile=3.0),
     "marble_floor": dict(tex="marble_white.jpg", rough=0.08, tile=2.4),
     "marble_dark":  dict(tex="marble_dark.jpg", rough=0.12, tile=3.0),
-    "travertine":   dict(tex="travertine.jpg", rough=0.6, tile=1.6),
-    "paving":       dict(tex="paving.jpg", rough=0.7, tile=4.0),
-    "walnut":       dict(tex="walnut.jpg", rough=0.45, tile=1.2),
-    "teak":         dict(tex="teak.jpg", rough=0.6, tile=1.6),
-    "grass":        dict(tex="grass.jpg", rough=0.95, tile=10.0),
-    "hedge":        dict(tex="hedge.jpg", rough=0.9, tile=1.4),
-    "pool_tile":    dict(tex="pool_tile.jpg", rough=0.3, tile=1.2),
-    "plaster":      dict(col=(0.93, 0.92, 0.90), rough=0.85),
+    "travertine":   dict(tex="travertine.jpg", normal="travertine_n.jpg", rough=0.6, tile=1.6),
+    "paving":       dict(tex="paving.jpg", normal="paving_n.jpg", rough=0.7, tile=4.0),
+    "walnut":       dict(tex="walnut.jpg", normal="walnut_n.jpg", rough=0.45, tile=1.2),
+    "teak":         dict(tex="teak.jpg", normal="teak_n.jpg", rough=0.6, tile=1.6),
+    "grass":        dict(tex="grass.jpg", normal="grass_n.jpg", rough=0.95, tile=11.0),
+    "grass_far":    dict(tex="grass.jpg", normal="grass_n.jpg", rough=0.95, tile=11.0),
+    "hedge":        dict(tex="hedge.jpg", normal="hedge_n.jpg", rough=0.9, tile=1.2),
+    "pool_tile":    dict(tex="pool_tile.jpg", normal="pool_tile_n.jpg", rough=0.3, tile=1.2),
+    "plaster":      dict(col=(0.93, 0.92, 0.90), normal="plaster_n.jpg", rough=0.85, tile=1.5),
     "glass":        dict(col=(0.75, 0.85, 0.88), rough=0.03, alpha=0.2),
     "metal_black":  dict(col=(0.03, 0.03, 0.035), rough=0.35, metal=1.0),
     "gold":         dict(col=(0.95, 0.72, 0.40), rough=0.22, metal=1.0),
@@ -46,17 +47,21 @@ MATS = {
     "fabric_grey":  dict(col=(0.42, 0.42, 0.42), rough=0.95),
     "fabric_sand":  dict(col=(0.72, 0.64, 0.52), rough=0.95),
     "foliage":      dict(col=(0.10, 0.26, 0.09), rough=0.9),
-    "foliage_olive": dict(col=(0.36, 0.44, 0.27), rough=0.9),
     "flowers":      dict(col=(0.97, 0.96, 0.94), rough=0.8),
-    "bark":         dict(col=(0.22, 0.16, 0.11), rough=0.9),
+    "bark":         dict(tex="bark.jpg", normal="bark_n.jpg", rough=0.9, tile=1.0),
+    "leaves_broad": dict(tex="leaves_broad.png", rough=0.6, cards=True),
+    "leaves_olive": dict(tex="leaves_olive.png", rough=0.6, cards=True),
+    "leaves_cypress": dict(tex="leaves_cypress.png", rough=0.7, cards=True),
     "water":        dict(col=(0.05, 0.45, 0.6), rough=0.02, alpha=0.75),
     "art":          dict(col=(0.75, 0.55, 0.35), rough=0.6),
 }
-GEO = {k: dict(v=[], f=[], s=[]) for k in MATS}
+GEO = {k: dict(v=[], f=[], s=[], uv=[]) for k in MATS}
 LIGHTS = []   # point lights for the website: {pos, color, intensity, distance}
 
-def add_mesh(mat, verts, faces, smooth=False, M=None):
+def add_mesh(mat, verts, faces, smooth=False, M=None, uvs=None):
     g = GEO[mat]
+    if uvs is not None:
+        g["uv"].extend(uvs)
     base = len(g["v"])
     if M is not None:
         verts = [tuple(M @ Vector(v)) for v in verts]
@@ -116,7 +121,7 @@ def sphere(mat, c, r, seg=16, rings=10, sz=1.0, smooth=True):
     for j in range(rings):
         for i in range(seg):
             a, b = j * seg + i, j * seg + (i + 1) % seg
-            f.append((a, b, b + seg, a + seg))
+            f.append((a, a + seg, b + seg, b))      # counter-clockwise from outside: normals point out
     add_mesh(mat, v, f, smooth)
 
 def torus(mat, c, R, r, seg=48, sides=8):
@@ -218,8 +223,11 @@ FOUNT_BACK = (0.0, 54.0)
 FOUNT_FRONT = (0.0, -24.0)
 
 # lawn everywhere (holes only where something is sunk below ground)
-for r in rects_minus(-160, 160, -140, 180, [POOL]):
+ESTATE = (-46.0, 46.0, -44.0, 76.0)
+for r in rects_minus(ESTATE[0], ESTATE[1], ESTATE[2], ESTATE[3], [POOL]):
     box("grass", r[0], r[1], r[2], r[3], -0.3, G0)
+for r in rects_minus(-220, 220, -200, 260, [ESTATE]):
+    box("grass_far", r[0], r[1], r[2], r[3], -0.3, G0)
 
 # marble plinth the house stands on
 box("marble_white", -24.5, 24.5, -10.5, HY + 0.4, G0, F1)
@@ -526,15 +534,48 @@ for x in (-8.2, -6.8):
     obox("fabric_sand", (0.9, 0.9, 0.4), xform((x, 5.6, F1 + 0.3)))
     obox("fabric_sand", (0.9, 0.18, 0.5), xform((x, 5.1, F1 + 0.7)))
 # indoor olive trees in marble planters
-def olive(x, y, z0, h=2.6, s=1.0, mat="foliage_olive", planter=True):
+import random
+TRNG = random.Random(5)
+CARD_UV = [(0, 0), (1, 0), (1, 1), (0, 1)]
+
+def card(mat, c, size, yaw, pitch, roll=0.0):
+    """One leaf card: a quad whose bottom edge is the twig base."""
+    M = xform(c, rz=yaw, rx=pitch, ry=roll)
+    h = size / 2
+    v = [(-h, 0, -h * 0.2), (h, 0, -h * 0.2), (h, 0, size * 0.8), (-h, 0, size * 0.8)]
+    add_mesh(mat, v, [(0, 1, 2, 3)], False, M, [CARD_UV])
+
+def branch(p0, p1, r0, r1, n=7):
+    d = Vector(p1) - Vector(p0)
+    mid = (Vector(p0) + Vector(p1)) / 2
+    Mx = Matrix.Translation(mid) @ d.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+    L = d.length
+    cyl("bark", 0, 0, -L / 2, L / 2, r0, r1, n, True, False, Mx)
+
+def leafy_tree(x, y, z0, h, R, mat="leaves_broad", cards=260, csize=0.7, trunk_r=0.12, squash=0.8):
+    """Trunk with forking limbs and a crown of leaf cards biased to the outer shell."""
+    top = z0 + h * 0.42
+    branch((x, y, z0 - 0.05), (x, y, top), trunk_r, trunk_r * 0.7)
+    cz = z0 + h * 0.64
+    limbs = []
+    for k in range(5):
+        a = k * 2 * math.pi / 5 + TRNG.uniform(-0.4, 0.4)
+        e = (x + R * 0.55 * math.cos(a), y + R * 0.55 * math.sin(a), cz + TRNG.uniform(-0.2, 0.35) * R * squash)
+        branch((x, y, top - 0.1), e, trunk_r * 0.6, trunk_r * 0.22, 6)
+        limbs.append(e)
+    for i in range(cards):
+        u = TRNG.random(); th = TRNG.uniform(0, 2 * math.pi); ph = math.acos(TRNG.uniform(-0.75, 1.0))
+        rr = R * (0.5 + 0.5 * u ** 0.45)
+        p = (x + rr * math.sin(ph) * math.cos(th), y + rr * math.sin(ph) * math.sin(th), cz + rr * squash * math.cos(ph))
+        card(mat, p, csize * TRNG.uniform(0.8, 1.2), th + math.pi / 2 + TRNG.uniform(-0.6, 0.6),
+             TRNG.uniform(-1.0, 1.0), TRNG.uniform(-0.5, 0.5))
+
+def olive(x, y, z0, h=2.6, s=1.0, mat="leaves_olive", planter=True):
     if planter:
         cyl("marble_white", x, y, z0, z0 + 0.7 * s, 0.45 * s, 0.4 * s, 24)
+        box("bark", x - 0.38 * s, x + 0.38 * s, y - 0.38 * s, y + 0.38 * s, z0 + 0.66 * s, z0 + 0.69 * s)
         z0 += 0.7 * s
-    cyl("bark", x, y, z0, z0 + h * 0.55, 0.06 * s, 0.04 * s, 8)
-    for k in range(7):
-        a = k * 2.4
-        sphere(mat, (x + 0.45 * s * math.cos(a), y + 0.45 * s * math.sin(a), z0 + h * (0.6 + 0.12 * (k % 3))),
-               0.45 * s, 10, 7, 0.75)
+    leafy_tree(x, y, z0, h * 1.25, 0.75 * s, mat, int(140 + 90 * s), 0.42 * max(1.0, s * 0.7), 0.05 * s)
 olive(-21.0, -6.8, F1); olive(-6.2, -6.8, F1); olive(21.0, 6.8, F1)
 
 # --- KITCHEN + DINING (east wing) --------------------------------------------
@@ -662,7 +703,7 @@ for x in (-26.0, 25.2):
 for x in (-16.5, 12.5):
     for y in (12.5, 27.5):
         cyl("marble_white", x, y, F1, F1 + 0.6, 0.5, 0.42, 24)
-        sphere("hedge", (x, y, F1 + 1.2), 0.65, 16, 10)
+        sphere("hedge", (x, y, F1 + 1.2), 0.65, 32, 20)
 
 # ----------------------------------------------------------------------------
 # GARDENS
@@ -692,7 +733,7 @@ for sx in (-1, 1):
         mx, my = (xa + xb) / 2, (ya + yb) / 2
         box("hedge", mx - 5, mx + 5, my - 0.25, my + 0.25, G0, G0 + 0.6)
         box("hedge", mx - 0.25, mx + 0.25, my - 4, my + 4, G0, G0 + 0.6)
-        cyl("hedge", mx, my, G0, G0 + 2.4, 0.7, 0.0, 16)
+        cyl("hedge", mx, my, G0, G0 + 2.4, 0.7, 0.0, 32)
 # tall perimeter hedge walls enclosing the estate
 HW = 44.0
 box("hedge", -HW - 1.2, -HW, -42.0, 74.0, G0, G0 + 3.0)
@@ -706,9 +747,17 @@ for x in (-5.4, 4.6):
     sphere("gold", (x + 0.4, -41.4, G0 + 3.9), 0.25, 16, 10)
 # avenue of Italian cypress along both sides of the rear lawn + front court
 def cypress(x, y, h=7.0, r=0.8):
-    cyl("bark", x, y, G0, G0 + 0.6, 0.12, 0.1, 8)
-    cyl("foliage", x, y, G0 + 0.4, G0 + h * 0.75, r, r * 0.9, 12)
-    cyl("foliage", x, y, G0 + h * 0.75, G0 + h, r * 0.9, 0.0, 12)
+    """Italian cypress: short trunk and a dense spindle of vertical foliage cards."""
+    cyl("bark", x, y, G0 - 0.05, G0 + 0.7, 0.12, 0.09, 8)
+    n = int(210 * h / 7.0)
+    for i in range(n):
+        t = TRNG.uniform(0.04, 1.0)
+        prof = r * (math.sin(math.pi * min(1.0, t * 1.05)) ** 0.55) * (1.0 - 0.35 * t)
+        rr = prof * TRNG.uniform(0.35, 1.0)
+        a = TRNG.uniform(0, 2 * math.pi)
+        p = (x + rr * math.cos(a), y + rr * math.sin(a), G0 + 0.3 + t * (h - 0.9))
+        card("leaves_cypress", p, TRNG.uniform(0.75, 1.05), a + math.pi / 2 + TRNG.uniform(-0.5, 0.5),
+             TRNG.uniform(-0.25, 0.25))
 for y in range(38, 71, 6):
     cypress(-30.0, y); cypress(30.0, y)
 for y in (-38, -32, -26, -20, -14):
@@ -736,7 +785,6 @@ for (x, y) in ((-3.5, 37.5), (3.5, 37.5), (-3.5, 70.0), (3.5, 70.0)):
     sphere("crystal", (x, y, G0 + 2.95), 0.18, 12, 8)
 
 # woodland belt outside the hedges for a sense of place
-import random
 random.seed(11)
 for k in range(150):
     a = random.uniform(0, 2 * math.pi)
@@ -744,11 +792,8 @@ for k in range(150):
     x, y = rr * math.cos(a), 16 + rr * 1.05 * math.sin(a)
     if abs(x) < 26 and y < -40:
         continue
-    h = random.uniform(8, 15); s = random.uniform(2.6, 4.5)
-    cyl("bark", x, y, G0, G0 + h * 0.45, 0.25, 0.18, 6, smooth=False)
-    m = "foliage" if k % 3 else "foliage_olive"
-    sphere(m, (x, y, G0 + h * 0.65), s, 8, 6, 1.15, smooth=True)
-    sphere(m, (x + s * 0.5, y + s * 0.3, G0 + h * 0.5), s * 0.7, 8, 5, 1.0, smooth=True)
+    h = random.uniform(9, 16); s = random.uniform(3.0, 5.0)
+    leafy_tree(x, y, G0, h, s, "leaves_broad" if k % 4 else "leaves_olive", 150, 2.3, 0.28, 0.85)
 
 # ----------------------------------------------------------------------------
 # Emit meshes (one object per material) with world-projected UVs
@@ -760,12 +805,24 @@ def make_material(name, spec):
     b = nt.nodes["Principled BSDF"]
     b.inputs["Roughness"].default_value = spec.get("rough", 0.5)
     b.inputs["Metallic"].default_value = spec.get("metal", 0.0)
+    uvn = nt.nodes.new("ShaderNodeUVMap"); uvn.uv_map = "UVMap"
     if "tex" in spec:
         img = bpy.data.images.load(os.path.join(TEX, spec["tex"]))
         t = nt.nodes.new("ShaderNodeTexImage"); t.image = img
+        nt.links.new(uvn.outputs["UV"], t.inputs["Vector"])
         nt.links.new(t.outputs["Color"], b.inputs["Base Color"])
+        if spec.get("cards"):
+            nt.links.new(t.outputs["Alpha"], b.inputs["Alpha"])
     else:
         b.inputs["Base Color"].default_value = (*spec["col"], 1)
+    if "normal" in spec:
+        img = bpy.data.images.load(os.path.join(TEX, spec["normal"]))
+        img.colorspace_settings.name = "Non-Color"
+        t = nt.nodes.new("ShaderNodeTexImage"); t.image = img
+        nm = nt.nodes.new("ShaderNodeNormalMap"); nm.uv_map = "UVMap"; nm.inputs["Strength"].default_value = 0.8
+        nt.links.new(uvn.outputs["UV"], t.inputs["Vector"])
+        nt.links.new(t.outputs["Color"], nm.inputs["Color"])
+        nt.links.new(nm.outputs["Normal"], b.inputs["Normal"])
     if "emit" in spec:
         b.inputs["Emission Color"].default_value = (*spec["emit"], 1)
         b.inputs["Emission Strength"].default_value = spec.get("strength", 5.0)
@@ -776,6 +833,16 @@ def make_material(name, spec):
         except Exception:
             pass
     return m
+
+# rounded edges (width m, segments) and which meshes get baked lightmaps (atlas px)
+BEVEL = {"marble_white": (0.012, 2), "marble_dark": (0.01, 2), "plaster": (0.006, 1), "travertine": (0.01, 2),
+         "walnut": (0.008, 2), "teak": (0.006, 1), "hedge": (0.11, 3), "fabric_cream": (0.045, 3),
+         "fabric_grey": (0.006, 1), "fabric_sand": (0.045, 3), "pool_tile": (0.01, 1), "art": (0.005, 1),
+         "metal_black": (0.004, 1)}
+LIGHTMAP = {"marble_white": 4096, "grass": 4096, "hedge": 2048, "plaster": 2048, "marble_floor": 2048,
+            "marble_dark": 2048, "travertine": 2048, "paving": 2048, "teak": 2048, "fabric_cream": 1024,
+            "walnut": 1024, "pool_tile": 1024, "fabric_grey": 512, "fabric_sand": 1024, "art": 256,
+            "grass_far": 1024, "metal_black": 1024}
 
 stats = {}
 for name, g in GEO.items():
@@ -788,7 +855,11 @@ for name, g in GEO.items():
     me.polygons.foreach_set("use_smooth", g["s"])
     tile = spec.get("tile", 2.0)
     uv = me.uv_layers.new(name="UVMap")
-    for p in me.polygons:
+    if spec.get("cards"):
+        flat = [c for f in g["uv"] for c in f]
+        for li, c in enumerate(flat):
+            uv.data[li].uv = c
+    for p in ([] if spec.get("cards") else me.polygons):
         n = p.normal
         ax = max(range(3), key=lambda i: abs(n[i]))
         for li in p.loop_indices:
@@ -800,7 +871,25 @@ for name, g in GEO.items():
     ob = bpy.data.objects.new(name, me)
     scene.collection.objects.link(ob)
     ob.data.materials.append(make_material(name, spec))
-    stats[name] = len(g["f"])
+    bpy.context.view_layer.objects.active = ob
+    for o in scene.objects: o.select_set(o is ob)
+    if name in BEVEL:
+        w, seg = BEVEL[name]
+        me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+        bv = ob.modifiers.new("bevel", "BEVEL")
+        bv.width = w; bv.segments = seg; bv.limit_method = "ANGLE"; bv.angle_limit = math.radians(40)
+        bv.harden_normals = True; bv.use_clamp_overlap = True
+        bpy.ops.object.modifier_apply(modifier="bevel")
+    if name in LIGHTMAP:
+        lm = me.uv_layers.new(name="LM")
+        me.uv_layers.active = lm
+        bpy.ops.object.mode_set(mode="EDIT"); bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.smart_project(angle_limit=math.radians(60), island_margin=0.0015, area_weight=0.0, scale_to_bounds=False)
+        bpy.ops.uv.pack_islands(margin=0.0025, rotate=True)
+        bpy.ops.object.mode_set(mode="OBJECT")
+        me.uv_layers.active = me.uv_layers["UVMap"]
+        me.uv_layers["UVMap"].active_render = True
+    stats[name] = len(me.polygons)
 
 print("faces per material:", stats, "total:", sum(stats.values()))
 
@@ -808,7 +897,7 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "mansion.blend"))
 bpy.ops.export_scene.gltf(
     filepath=os.path.join(OUT, "mansion.glb"),
     export_format="GLB",
-    export_image_format="JPEG",
+    export_image_format="AUTO",
     export_jpeg_quality=85,
     export_yup=True,
     export_apply=True,

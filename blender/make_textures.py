@@ -94,3 +94,122 @@ jg = ((x * 4) % 1 < 0.01) | ((y * 2) % 1 < 0.005)
 col = np.where(jg[..., None], col * 0.6, col)
 save(col, "paving.jpg")
 print("ok", sorted(os.listdir(OUT)))
+
+# ---------------------------------------------------------------------------
+# Realism pass: normal maps, bark and alpha leaf textures
+# ---------------------------------------------------------------------------
+def normal_from_height(h, strength):
+    dx = (np.roll(h, -1, 1) - np.roll(h, 1, 1)) * strength
+    dy = (np.roll(h, -1, 0) - np.roll(h, 1, 0)) * strength
+    n = np.stack([-dx, dy, np.ones_like(h)], -1)
+    n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    return n * 0.5 + 0.5
+
+def save_normal(h, name, strength):
+    save(normal_from_height(h, strength), name, 92)
+
+N = 512
+y, x = np.mgrid[0:N, 0:N] / N
+# travertine pits + strata
+h = fbm(N, 8, 6) * 0.4 + (noise(N, 128) > 0.86) * -0.6
+save_normal(h, "travertine_n.jpg", 6)
+# paving: slab joints
+j = np.minimum(np.abs((x * 4) % 1 - 0.5), np.abs((y * 2) % 1 - 0.5) * 2)
+h = np.clip((0.5 - j) * 40, 0, 1) * -1 + fbm(N, 16, 4) * 0.2
+h = np.where(((x * 4) % 1 < 0.012) | ((y * 2) % 1 < 0.006), -1.0, 0.0) + fbm(N, 16, 4) * 0.25
+save_normal(np.asarray(Image.fromarray(((h + 1) * 127).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1.2))) / 127.0, "paving_n.jpg", 3)
+# teak boards: gaps + grain
+h = np.where(np.abs((y * 8) % 1 - 0.5) > 0.48, -1.0, 0.0) + 0.15 * np.sin((x * 30 + fbm(N, 4, 5) * 2) * np.pi * 2)
+save_normal(h, "teak_n.jpg", 2.5)
+# walnut grain
+h = 0.3 * np.sin((y * 40 + fbm(N, 4, 5) * 3) * np.pi * 2)
+save_normal(h, "walnut_n.jpg", 1.2)
+# pool tile grout
+c = 32
+h = np.where(((x * c) % 1 < 0.08) | ((y * c) % 1 < 0.08), -1.0, 0.0)
+save_normal(np.asarray(Image.fromarray(((h + 1) * 127).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.8))) / 127.0, "pool_tile_n.jpg", 2)
+# plaster: very fine orange-peel
+save_normal(fbm(N, 64, 3), "plaster_n.jpg", 1.5)
+
+# grass: finer, more natural lawn (several greens, blade speckle, soft mow stripes)
+G = 1024
+yy, xx = np.mgrid[0:G, 0:G] / G
+big = fbm(G, 4, 5); mid = fbm(G, 24, 4); blade = noise(G, 512) * 0.6 + noise(G, 256) * 0.4
+stripe = 0.5 + 0.5 * np.sin(xx * np.pi * 2 * 4)
+# real lawns are olive-green, not emerald, and vary in patches (dry, lush, clover)
+base = np.array([0.25, 0.36, 0.15])
+patch = fbm(G, 2, 4)
+col = base[None, None] * (0.68 + 0.34 * big[..., None] + 0.16 * mid[..., None] + 0.26 * blade[..., None] + 0.04 * stripe[..., None])
+dry = np.clip((patch - 0.55) * 3, 0, 1)[..., None] * 0.35
+col = col * (1 - dry) + np.array([0.36, 0.38, 0.2])[None, None] * dry * (0.8 + 0.4 * blade[..., None])
+col[..., 2] *= 0.9 + 0.1 * big
+save(col, "grass.jpg")
+save_normal(blade * 0.8 + mid * 0.4, "grass_n.jpg", 5)
+
+# hedge: dense small leaves (voronoi-like cells)
+H = 1024
+pts = rng.random((2600, 2)) * H
+img = Image.new("RGB", (H, H), (20, 52, 18)); hgt = Image.new("L", (H, H), 0)
+from PIL import ImageDraw
+d = ImageDraw.Draw(img); dh = ImageDraw.Draw(hgt)
+for k in range(9000):
+    cx, cy = rng.random(2) * H
+    r = rng.uniform(5, 11); a = rng.uniform(0, np.pi)
+    g = rng.uniform(0.55, 1.15)
+    colr = (int(26 * g), int(70 * g), int(22 * g))
+    for ox in (-H, 0, H):
+        for oy in (-H, 0, H):
+            bb = [cx + ox - r, cy + oy - r * 0.55, cx + ox + r, cy + oy + r * 0.55]
+            d.ellipse(bb, fill=colr); dh.ellipse(bb, fill=int(110 + 140 * rng.random()))
+img.save(os.path.join(OUT, "hedge.jpg"), quality=88)
+hh = np.asarray(hgt.filter(ImageFilter.GaussianBlur(1.5))) / 255.0
+save_normal(hh, "hedge_n.jpg", 4)
+
+# bark
+B = 512
+h = fbm(B, 6, 6)
+streak = noise(B, 64)[:1].repeat(B, 0) * 0.6 + fbm(B, 3, 4) * 0.4
+v = np.clip(h * 0.4 + streak * 0.6, 0, 1)
+save(np.array([0.30, 0.25, 0.20])[None, None] * (0.5 + 0.8 * v[..., None]), "bark.jpg")
+save_normal(streak * 2 + h, "bark_n.jpg", 4)
+
+def leaf_card(name, leaves, size_rng, colours, elong, seed):
+    """RGBA texture of a cluster of leaves on a twig, used on alpha-tested cards."""
+    r = np.random.default_rng(seed)
+    S = 512
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
+    dr.line([(S * 0.5, S * 0.98), (S * 0.5, S * 0.12)], fill=(70, 58, 40, 255), width=4)
+    for k in range(leaves):
+        t = r.uniform(0.15, 0.95)
+        side = 1 if k % 2 else -1
+        bx, by = S * 0.5, S * (1 - t)
+        L = r.uniform(*size_rng) * S
+        W = L / elong
+        ang = np.radians(side * r.uniform(40, 88) - 90)
+        ca, sa = np.cos(ang), np.sin(ang)
+        pts = []
+        for u in np.linspace(0, 1, 14):
+            w = W * np.sin(np.pi * u) ** 0.8
+            pts.append((u * L, w))
+        for u in np.linspace(1, 0, 14):
+            w = W * np.sin(np.pi * u) ** 0.8
+            pts.append((u * L, -w))
+        poly = [(bx + px * ca - py * sa, by + px * sa + py * ca) for px, py in pts]
+        c = colours[r.integers(len(colours))]
+        g = r.uniform(0.8, 1.15)
+        dr.polygon(poly, fill=(int(c[0] * g), int(c[1] * g), int(c[2] * g), 255))
+        dr.line([(bx, by), (bx + L * 0.9 * ca, by + L * 0.9 * sa)], fill=(int(c[0] * 1.25), int(c[1] * 1.2), int(c[2] * 1.1), 255), width=1)
+    im.save(os.path.join(OUT, name))
+
+leaf_card("leaves_broad.png", 34, (0.14, 0.24), [(52, 92, 34), (64, 104, 40), (44, 80, 30), (78, 112, 46)], 2.2, 1)
+leaf_card("leaves_olive.png", 60, (0.12, 0.2), [(104, 120, 88), (88, 106, 76), (120, 132, 100)], 5.5, 2)
+# cypress: dense scale foliage, card mostly filled
+S = 512
+im = Image.new("RGBA", (S, S), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
+r = np.random.default_rng(3)
+for k in range(2600):
+    cx, cy = r.normal(S / 2, S / 5.5), r.uniform(S * 0.04, S * 0.98)
+    rad = r.uniform(4, 10); g = r.uniform(0.6, 1.2)
+    dr.ellipse([cx - rad, cy - rad * 1.6, cx + rad, cy + rad * 1.6], fill=(int(28 * g), int(58 * g), int(26 * g), 255))
+im.save(os.path.join(OUT, "leaves_cypress.png"))
+print("realism textures ok")

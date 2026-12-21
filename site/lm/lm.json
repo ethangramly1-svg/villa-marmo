@@ -1,0 +1,30 @@
+{
+ "scale": {
+  "marble_white": 2.7427,
+  "grass": 1.6752,
+  "hedge": 2.3373,
+  "plaster": 1.6962,
+  "marble_floor": 1.7207,
+  "marble_dark": 2.6182,
+  "travertine": 2.0221,
+  "paving": 1.8266,
+  "teak": 2.3664,
+  "fabric_cream": 2.3486,
+  "walnut": 2.552,
+  "pool_tile": 1.0,
+  "fabric_grey": 1.4767,
+  "fabric_sand": 2.5723,
+  "art": 1.5083,
+  "grass_far": 1.8203,
+  "metal_black": 1.0
+ },
+ "exposure": 0.07116154551809994,
+ "vertex_scale": 3.0,
+ "sky_scale": 2.0,
+ "quality": "final",
+ "sun_dir": [
+  -0.42750442028045654,
+  -0.7328647375106812,
+  0.5292911529541016
+ ]
+}
