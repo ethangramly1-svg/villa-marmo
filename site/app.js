@@ -5,17 +5,37 @@
 // Coordinates below are written in Blender space (Z up, street toward -Y) and converted with B().
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import Lenis from './vendor/lenis/lenis.mjs';
+import { waterNormals, causticMap, weaveNormals, brushedNormals } from './procedural.js';
 
-{
+// A real error screen instead of an endless loader (no WebGL 2, a failed download, a shader error).
+function fail(err) {
+  console.error(err);
+  document.body.classList.add('failed');
+  const st = document.getElementById('status'), bar = document.getElementById('bar');
+  if (bar) bar.parentElement.hidden = true;
+  if (st) st.innerHTML = (err && err.webgl
+    ? 'This tour needs WebGL 2, which this browser or device does not provide. Try a recent Chrome, Edge, Firefox or Safari.'
+    : 'The tour could not load. Check your connection and try again.')
+    + '<br><button type="button" class="top" onclick="location.reload()">Try again</button>';
+  document.getElementById('loader')?.classList.remove('done');
+}
+addEventListener('unhandledrejection', e => { if (!window.__ready) fail(e.reason); });
+
+try {
+if (!document.createElement('canvas').getContext('webgl2')) throw Object.assign(new Error('WebGL 2 unavailable'), { webgl: true });
 const B = (x, y, z) => new THREE.Vector3(x, z, -y);
 const phone = matchMedia('(max-width: 820px)').matches;
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+// Phones and low-memory devices get 2048 px lightmaps: 4096 px maps can crash an iPhone tab.
+const smallMaps = phone || (navigator.deviceMemory || 8) <= 4 || /iPhone|iPad|iPod|Android/.test(navigator.userAgent);
 
 // ---------------------------------------------------------------- camera path
 // c marks a chapter stop (one per <section>); the others are waypoints between chapters.
@@ -84,52 +104,111 @@ const scene = new THREE.Scene();
 const fovFor = asp => asp < 1 ? 70 : 52;   // wider lens on portrait phones
 const camera = new THREE.PerspectiveCamera(fovFor(innerWidth / innerHeight), innerWidth / innerHeight, 0.1, 1200);
 
-// post: MSAA render target (smooth edges), gentle bloom only on the chandeliers, then tone mapping
+// post: MSAA render target (smooth edges), depth of field at chapter stops, gentle bloom only on the
+// chandeliers, tone mapping, then film grain and a light vignette
 const rt = new THREE.WebGLRenderTarget(innerWidth * dpr, innerHeight * dpr, { type: THREE.HalfFloatType, samples: 4 });
+rt.depthTexture = new THREE.DepthTexture(innerWidth * dpr, innerHeight * dpr);
 const composer = new EffectComposer(renderer, rt);
 composer.setPixelRatio(dpr);
 composer.addPass(new RenderPass(scene, camera));
+const dof = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, tDepth: { value: null }, res: { value: new THREE.Vector2(1, 1) },
+              focus: { value: 10 }, amount: { value: 0 }, maxR: { value: 5 }, near: { value: camera.near }, far: { value: camera.far } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `#include <packing>
+    uniform sampler2D tDiffuse, tDepth; uniform vec2 res; uniform float focus, amount, maxR, near, far; varying vec2 vUv;
+    float vz(vec2 uv) { return -perspectiveDepthToViewZ(texture2D(tDepth, uv).x, near, far); }
+    float coc(float z) { return clamp(abs(z - focus) / max(z, 0.1) * amount, 0.0, 1.0); }
+    void main() {
+      vec4 base = texture2D(tDiffuse, vUv);
+      float z0 = vz(vUv), c0 = coc(z0);
+      if (c0 * maxR < 0.6) { gl_FragColor = base; return; }
+      vec4 sum = base; float wsum = 1.0;
+      for (int i = 0; i < 16; i++) {
+        float a = float(i) * 2.39996, r = sqrt((float(i) + 0.5) / 16.0);
+        vec2 uv = vUv + vec2(cos(a), sin(a)) * r * c0 * maxR / res;
+        float zs = vz(uv);
+        float w = zs < z0 - 0.05 ? coc(zs) : 1.0;   // a sharp foreground must not smear into the blur
+        sum += texture2D(tDiffuse, uv) * w; wsum += w;
+      }
+      gl_FragColor = sum / wsum;
+    }` });
+{ const r = dof.render.bind(dof); dof.render = (ren, w, read, dt, mask) => { dof.uniforms.tDepth.value = read.depthTexture; r(ren, w, read, dt, mask); }; }
+composer.addPass(dof);
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.2, 0.35, 2.6);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
+const film = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, res: { value: new THREE.Vector2(1, 1) }, time: { value: 0 },
+              grain: { value: 0.026 }, vig: { value: reduce ? 0 : 0.3 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 res; uniform float time, grain, vig; varying vec2 vUv;
+    float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec4 c = texture2D(tDiffuse, vUv);
+      float n = h(floor(vUv * res) + floor(fract(time * 7.3) * 64.0) * vec2(3.7, 1.9)) - 0.5;
+      float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+      c.rgb += n * grain * (0.55 + 0.45 * (1.0 - l));          // film grain shows most in the shadows
+      vec2 d = vUv - 0.5; d.x *= res.x / res.y;
+      c.rgb *= mix(1.0, smoothstep(1.15, 0.3, length(d)), vig);
+      gl_FragColor = c;
+    }` });
+composer.addPass(film);
+const drawSize = new THREE.Vector2();
+let dofS = 0, focusD = 10;
 
 // ---------------------------------------------------------------- loading
 const bar = document.getElementById('bar');
 const status = document.getElementById('status');
-const manifest = await fetch('./manifest.json').then(r => r.json());
-const total = Object.values(manifest).reduce((a, b) => a + b, 0);
+const manifest = await fetch('./manifest.json').then(r => { if (!r.ok) throw new Error('manifest ' + r.status); return r.json(); });
+const lmInfo = await fetch('./lm/lm.json').then(r => { if (!r.ok) throw new Error('lm.json ' + r.status); return r.json(); });
+const lmFmt = lmInfo.format || 'webp';
+const lmDir = smallMaps && lmInfo.small ? './lm/' + lmInfo.small : './lm/';
+const lmNames = Object.keys(lmInfo.scale);
+const wanted = ['./mansion.json', './sky.jpg', ...lmNames.map(n => `${lmDir}${n}.${lmFmt}`)];
+const total = wanted.reduce((a, u) => a + (manifest[u.slice(2)] || 0), 0);
 let got = 0;
 async function load(url) {
   const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   const reader = res.body.getReader();
-  const parts = []; let n = 0;
+  const parts = [];
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    parts.push(value); n += value.length; got += value.length;
+    parts.push(value); got += value.length;
+    if (document.body.classList.contains('failed')) continue;   // keep the error message on screen
     bar.style.width = Math.min(100, got / total * 100) + '%';
     status.textContent = `Loading the estate: ${(got / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB`;
   }
   return new Blob(parts);
 }
+const ktx2 = new KTX2Loader().setTranscoderPath('./vendor/three/examples/jsm/libs/basis/').detectSupport(renderer);
 async function texture(url, flip = false) {
-  const bmp = await createImageBitmap(await load(url), { imageOrientation: flip ? 'flipY' : 'none', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-  const t = new THREE.Texture(bmp);
-  t.flipY = false;
+  let t;
+  if (url.endsWith('.ktx2')) {
+    const buf = await (await load(url)).arrayBuffer();
+    t = await new Promise((res, rej) => ktx2.parse(buf, res, rej));
+  } else {
+    const bmp = await createImageBitmap(await load(url), { imageOrientation: flip ? 'flipY' : 'none', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    t = new THREE.Texture(bmp);
+    t.flipY = false;
+    t.generateMipmaps = true;
+  }
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
   t.needsUpdate = true;
   return t;
 }
 
-const lm = JSON.parse(await (await load('./lm/lm.json')).text());
+const lm = lmInfo;
 const [modelBlob, skyTex, ...lmTex] = await Promise.all([
   load('./mansion.json'),
   texture('./sky.jpg', true),
-  ...Object.keys(lm.scale).map(n => texture(`./lm/${n}.webp`)),
+  ...lmNames.map(n => texture(`${lmDir}${n}.${lmFmt}`)),
 ]);
-const lightmaps = Object.fromEntries(Object.keys(lm.scale).map((n, i) => [n, lmTex[i]]));
+const lightmaps = Object.fromEntries(lmNames.map((n, i) => [n, lmTex[i]]));
 status.textContent = 'Placing the marble';
 
 // sky: the same physically based sky the lighting was baked with (background + reflections)
@@ -150,19 +229,63 @@ const bakedChunk = THREE.ShaderChunk.lights_fragment_maps
     'irradiance += lightMapIrradiance;\n\t\tspecOcc = clamp( dot( lightMapIrradiance, vec3( 0.3333 ) ) * 0.45, 0.04, 1.0 );')
   .replace('radiance += iblRadiance;', 'radiance += iblRadiance * specOcc;')
   .replace('clearcoatRadiance += getIBLRadiance(', 'clearcoatRadiance += specOcc * getIBLRadiance(');
-function bakeShader(m) {
+const uTime = { value: 0 };
+const caustics = causticMap();
+// o.frag: GLSL run after the material's roughness is known (may change diffuseColor / roughnessFactor)
+// o.irr:  GLSL run on the lightmap irradiance before it is applied (may change lightMapIrradiance)
+function bakeShader(m, key = 'baked', o = {}) {
   m.onBeforeCompile = sh => {
-    sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_maps>', 'float specOcc = 1.0;\n' + bakedChunk);
+    sh.uniforms.uTime = uTime; sh.uniforms.causticMap = { value: caustics };
+    const head = 'varying vec3 vWPos;\nuniform float uTime;\nuniform sampler2D causticMap;\n';
+    sh.vertexShader = 'varying vec3 vWPos;\n' + sh.vertexShader.replace('#include <project_vertex>',
+      '#include <project_vertex>\n\tvWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
+    let chunk = bakedChunk;
+    if (o.irr) chunk = chunk.replace('irradiance += lightMapIrradiance;', o.irr + '\n\t\tirradiance += lightMapIrradiance;');
+    sh.fragmentShader = head + sh.fragmentShader
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + (o.frag || ''))
+      .replace('#include <lights_fragment_maps>', 'float specOcc = 1.0;\n' + chunk);
   };
-  m.customProgramCacheKey = () => 'baked';
+  m.customProgramCacheKey = () => key;
 }
+
+// Marble: polish varies across a slab (large-scale noise) and veins take a slightly duller polish;
+// a little warm light scatters inside the stone (cheap subsurface look).
+const MARBLE_FRAG = `
+  float slab = texture2D( causticMap, vWPos.xz * 0.045 + vWPos.y * 0.03 ).g;
+  float vein = 1.0 - clamp( dot( diffuseColor.rgb, vec3( 0.3, 0.59, 0.11 ) ) * 1.6, 0.0, 1.0 );
+  roughnessFactor = clamp( roughnessFactor * ( 0.7 + 0.6 * slab ) + 0.12 * vein, 0.03, 1.0 );`;
+const MARBLE_SSS = 'irradiance += lightMapIrradiance * vec3( 1.0, 0.9, 0.78 ) * 0.06;';
+// Wet coping: the marble right at the pool's edge is darker and glossy, in patches.
+// Pool in three.js coordinates: x -14..10, z -24..-16; coping top at y = 0.64.
+const WET_FRAG = MARBLE_FRAG + `
+  vec2 dd = max( vec2( -14.0, -24.0 ) - vWPos.xz, vWPos.xz - vec2( 10.0, -16.0 ) );
+  float dOut = length( max( dd, 0.0 ) );
+  float wet = step( 0.0, max( dd.x, dd.y ) ) * ( 1.0 - smoothstep( 0.03, 0.42, dOut ) )
+            * step( 0.6, vWPos.y ) * step( vWPos.y, 0.68 )
+            * smoothstep( 0.3, 0.6, texture2D( causticMap, vWPos.xz * 0.37 ).g + 0.15 );
+  diffuseColor.rgb *= mix( 1.0, 0.6, wet );
+  roughnessFactor = mix( roughnessFactor, 0.03, wet );`;
+// Wood: grain lines (darker) are open pores and read rougher than the waxed surface between them.
+const woodFrag = avg => `
+  float lum = dot( diffuseColor.rgb, vec3( 0.3, 0.59, 0.11 ) ) / ${avg.toFixed(3)};
+  roughnessFactor = clamp( roughnessFactor * ( 1.5 - 0.5 * lum ), 0.12, 1.0 );`;
+// Pool floor and walls: moving caustics below the waterline, scaled by the baked light.
+const CAUSTIC_IRR = `
+  float under = 1.0 - smoothstep( 0.38, 0.5, vWPos.y );
+  vec2 cp = vWPos.xz * 0.42;
+  float c1 = texture2D( causticMap, cp + vec2( uTime * 0.031, uTime * 0.017 ) ).r;
+  float c2 = texture2D( causticMap, cp * 1.37 + vec2( -uTime * 0.022, uTime * 0.029 ) ).r;
+  lightMapIrradiance *= 1.0 + under * ( min( c1, c2 ) * 2.6 - 0.18 );`;
 
 const wn = waterNormals();
 const wn2 = wn.clone(); wn2.needsUpdate = true;
+const weave = weaveNormals(); weave.repeat.set(260, 260);
+const brushed = brushedNormals(); brushed.repeat.set(30, 2);
 const VS = lm.vertex_scale;
-const UNLIT_BAKED = new Set(['leaves_broad', 'leaves_olive', 'leaves_cypress', 'bark', 'flowers', 'foliage']);
+const UNLIT_BAKED = new Set(['leaves_broad', 'leaves_olive', 'leaves_cypress', 'bark', 'flowers', 'foliage',
+                             'grass_tufts', 'flower_cards']);
 const GLOSS = { marble_floor: [0.1, 1.0], marble_dark: [0.14, 0.8], marble_white: [0.22, 0.35], walnut: [0.4, 0.25],
-                pool_tile: [0.2, 0.5], metal_black: [0.3, 0] };
+                pool_tile: [0.2, 0.5], metal_black: [0.3, 0], props_gloss: [0.12, 0.6] };
 
 function restyle(mesh) {
   const old = mesh.material, name = old.name;
@@ -177,61 +300,88 @@ function restyle(mesh) {
     m.lightMap.channel = 1;
     if (GLOSS[name]) { m.roughness = GLOSS[name][0]; m.clearcoat = GLOSS[name][1]; m.clearcoatRoughness = 0.06; }
     if (name === 'metal_black') m.metalness = 0.6;
-    bakeShader(m);
+    let key = name, o = {};
+    if (name.startsWith('fabric')) {
+      // soft woven upholstery: sheen at grazing angles, fine weave relief
+      m.sheen = 1; m.sheenRoughness = 0.55; m.sheenColor = m.color.clone().lerp(new THREE.Color(1, 1, 1), 0.35);
+      m.roughness = 0.92; m.envMapIntensity = 0.5;
+      if (!m.normalMap) { m.normalMap = weave; m.normalScale = new THREE.Vector2(0.45, 0.45); }
+      key = 'fabric';
+    } else if (name === 'marble_white') {
+      o = { frag: WET_FRAG, irr: MARBLE_SSS }; key = 'marble_wet';
+    } else if (name.startsWith('marble')) {
+      o = { frag: MARBLE_FRAG, irr: MARBLE_SSS }; key = 'marble';
+    } else if (name === 'walnut' || name === 'teak') {
+      o = { frag: woodFrag(name === 'walnut' ? 0.06 : 0.22) }; key = name;
+    } else if (name === 'pool_tile') {
+      o = { irr: CAUSTIC_IRR }; key = 'pool';
+    }
+    bakeShader(m, key, o);
     mesh.material = m;
   } else if (UNLIT_BAKED.has(name)) {
     // foliage: lighting baked per vertex (sun, shade under the canopy, sky bounce)
-    const leaf = name.startsWith('leaves');
+    const card = name.startsWith('leaves') || name === 'grass_tufts' || name === 'flower_cards';
     mesh.material = new THREE.MeshBasicMaterial({
       name, map: old.map, vertexColors: true, color: old.color.clone().multiplyScalar(VS),
-      alphaTest: leaf ? 0.5 : 0, side: leaf ? THREE.DoubleSide : THREE.FrontSide });
+      alphaTest: card ? 0.5 : 0, side: card ? THREE.DoubleSide : THREE.FrontSide });
   } else if (name === 'glass') {
     mesh.material = new THREE.MeshPhysicalMaterial({
       color: 0xeef6f7, metalness: 0, roughness: 0.02, transparent: true, opacity: 0.1,
       envMapIntensity: 1.0, side: THREE.DoubleSide, depthWrite: false });
     mesh.renderOrder = 2;
+    splitFoyerGlass(mesh);
   } else if (name === 'water') {
+    // real refraction: the tiles below are seen bent through the moving surface, tinted with depth
     mesh.material = new THREE.MeshPhysicalMaterial({
-      color: 0x0b7d99, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.78, envMapIntensity: 0.32,
-      normalMap: wn, normalScale: new THREE.Vector2(0.3, 0.3), clearcoat: 1,
-      clearcoatNormalMap: wn2, clearcoatNormalScale: new THREE.Vector2(0.2, 0.2), depthWrite: false });
+      color: 0xffffff, roughness: 0.03, metalness: 0, transmission: 1, thickness: 1.4, ior: 1.333,
+      attenuationColor: new THREE.Color(0.16, 0.66, 0.78), attenuationDistance: 1.5, envMapIntensity: 0.55,
+      normalMap: wn, normalScale: new THREE.Vector2(0.22, 0.22),
+      clearcoat: 1, clearcoatRoughness: 0.02, clearcoatNormalMap: wn2, clearcoatNormalScale: new THREE.Vector2(0.15, 0.15) });
     wn.repeat.set(0.18, 0.18); wn2.repeat.set(0.11, 0.11);
-    mesh.renderOrder = 1;
   } else if (name === 'crystal' || name === 'led' || name === 'fire') {
     old.emissiveIntensity = { crystal: 2.6, led: 3.0, fire: 4.5 }[name];
   } else if (name === 'gold') {
-    old.envMapIntensity = 0.55; old.roughness = 0.25; old.vertexColors = false;
+    // brushed brass: anisotropic highlight stretched across the brushing
+    mesh.material = new THREE.MeshPhysicalMaterial({
+      name, color: old.color, metalness: 1, roughness: 0.3, anisotropy: 0.8, anisotropyRotation: Math.PI / 2,
+      normalMap: brushed, normalScale: new THREE.Vector2(0.12, 0.12), envMapIntensity: 0.6 });
   }
 }
 
-const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+// The foyer's glass (front wall, stair and bridge balustrades) is close to the camera, so it gets real
+// transmission; the rest of the glazing stays cheap alpha glass. Triangles are split by position.
+function splitFoyerGlass(mesh) {
+  const g = mesh.geometry, pos = g.attributes.position, idx = g.index;
+  if (!idx) return;
+  mesh.updateMatrixWorld(true);
+  const v = new THREE.Vector3(), c = new THREE.Vector3();
+  const near = [], far = [];
+  for (let i = 0; i < idx.count; i += 3) {
+    c.set(0, 0, 0);
+    for (let k = 0; k < 3; k++) c.add(v.fromBufferAttribute(pos, idx.getX(i + k)).applyMatrix4(mesh.matrixWorld));
+    c.multiplyScalar(1 / 3);
+    const front = Math.abs(c.x) < 5.25 && c.z > 7.7 && c.z < 8.7;              // foyer curtain wall
+    const stair = c.x > -3.3 && c.x < -3.05 && c.z > -4.2 && c.z < 5.8;          // stair balustrade
+    const bridge = c.z > -4.1 && c.z < -3.9 && c.x > -3.3 && c.x < 5.1 && c.y > 5.3; // bridge balustrade
+    (front || stair || bridge ? near : far).push(idx.getX(i), idx.getX(i + 1), idx.getX(i + 2));
+  }
+  if (!near.length) return;
+  const g2 = g.clone(); g2.setIndex(near);
+  g.setIndex(far);
+  const m2 = new THREE.Mesh(g2, new THREE.MeshPhysicalMaterial({
+    name: 'glass_foyer', color: 0xf6fbfb, metalness: 0, roughness: 0.015, transmission: 1, thickness: 0.02, ior: 1.5,
+    envMapIntensity: 1.0, specularIntensity: 1 }));
+  m2.name = 'glass_foyer';
+  mesh.parent.add(m2); m2.position.copy(mesh.position); m2.quaternion.copy(mesh.quaternion); m2.scale.copy(mesh.scale);
+}
+
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).setKTX2Loader(ktx2);
 const gltf = await loader.parseAsync(await modelBlob.arrayBuffer(), './');
-gltf.scene.traverse(o => { if (o.isMesh) restyle(o); });
+const meshes = [];
+gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
+meshes.forEach(restyle);
 scene.add(gltf.scene);
 renderer.compile(scene, camera);
-
-function waterNormals(size = 256) {
-  const h = new Float32Array(size * size);
-  const waves = Array.from({ length: 18 }, (_, i) => ({
-    kx: Math.round(Math.cos(i * 2.39) * (2 + i % 6)), ky: Math.round(Math.sin(i * 2.39) * (2 + i % 6)),
-    a: 1 / (1 + i * 0.35), ph: i * 1.7 }));
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    let v = 0;
-    for (const w of waves) v += w.a * Math.sin(2 * Math.PI * (w.kx * x + w.ky * y) / size + w.ph);
-    h[y * size + x] = v;
-  }
-  const data = new Uint8Array(size * size * 4);
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const dx = h[y * size + (x + 1) % size] - h[y * size + (x - 1 + size) % size];
-    const dy = h[((y + 1) % size) * size + x] - h[((y - 1 + size) % size) * size + x];
-    const n = new THREE.Vector3(-dx * 0.35, -dy * 0.35, 1).normalize();
-    const o = (y * size + x) * 4;
-    data[o] = (n.x * 0.5 + 0.5) * 255; data[o + 1] = (n.y * 0.5 + 0.5) * 255; data[o + 2] = (n.z * 0.5 + 0.5) * 255; data[o + 3] = 255;
-  }
-  const t = new THREE.DataTexture(data, size, size);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.needsUpdate = true;
-  return t;
-}
 
 // ---------------------------------------------------------------- smooth scrolling
 // Lenis turns stepped mouse-wheel input into one continuous glide; the camera reads the smoothed value.
@@ -305,6 +455,7 @@ function frame(now) {
   updateUI(st);
   cShown += (st.c - cShown) * (1 - Math.exp(-dt * 7));
   place(cShown);
+  focusD += (camera.position.distanceTo(tgt) - focusD) * (1 - Math.exp(-dt * 4));
   // a little look-around with the pointer (off when the system asks for reduced motion)
   mouseS.lerp(mouse, 1 - Math.exp(-dt * 2.5));
   if (!reduce) {
@@ -320,6 +471,15 @@ function frame(now) {
   inShade += (inside - inShade) * (1 - Math.exp(-dt * 2.2));
   renderer.toneMappingExposure = 1.0 + 0.3 * inShade;
   wn.offset.set(time * 0.012, time * 0.008);
+  uTime.value = time;
+  // depth of field only while resting at a chapter stop (never under reduced motion)
+  const atStop = !reduce && (st.f < 0.26 || st.i === sections.length - 1) && Math.abs(cShown - st.c) < 1.5 ? 1 : 0;
+  dofS += (atStop - dofS) * (1 - Math.exp(-dt * 2.5));
+  renderer.getDrawingBufferSize(drawSize);
+  dof.enabled = dofS > 0.02;
+  dof.uniforms.amount.value = 0.55 * dofS; dof.uniforms.focus.value = focusD;
+  dof.uniforms.res.value.copy(drawSize); dof.uniforms.maxR.value = 5.0 * drawSize.y / 1440;
+  film.uniforms.res.value.copy(drawSize); film.uniforms.time.value = time;
   wn2.offset.set(-time * 0.009, time * 0.011);
   adaptQuality(dt);          // resize (if any) happens before drawing, so the canvas never shows blank
   composer.render(dt);
@@ -353,4 +513,4 @@ window.__tour = { THREE, sections, lenis, scene, camera, renderer, jump(y) { len
 requestAnimationFrame(frame);
 setTimeout(() => document.getElementById('loader').classList.add('done'), 150);
 window.__ready = true;
-}
+} catch (err) { fail(err); }
