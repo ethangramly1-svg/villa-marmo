@@ -1,0 +1,146 @@
+{
+ "art": {
+  "res": 256,
+  "area_m2": 9.5,
+  "cm_per_texel": 1.63,
+  "material": "art"
+ },
+ "fabric_cream": {
+  "res": 1024,
+  "area_m2": 267.5,
+  "cm_per_texel": 2.15,
+  "material": "fabric_cream"
+ },
+ "fabric_grey": {
+  "res": 1024,
+  "area_m2": 146.0,
+  "cm_per_texel": 1.59,
+  "material": "fabric_grey"
+ },
+ "fabric_sand": {
+  "res": 1024,
+  "area_m2": 170.4,
+  "cm_per_texel": 1.72,
+  "material": "fabric_sand"
+ },
+ "grass": {
+  "res": 2048,
+  "area_m2": 7839.4,
+  "cm_per_texel": 5.83,
+  "material": "grass"
+ },
+ "grass_far": {
+  "res": 2048,
+  "area_m2": 191730.0,
+  "cm_per_texel": 28.83,
+  "material": "grass_far"
+ },
+ "gravel": {
+  "res": 512,
+  "area_m2": 273.1,
+  "cm_per_texel": 4.35,
+  "material": "gravel"
+ },
+ "hedge": {
+  "res": 1024,
+  "area_m2": 3979.3,
+  "cm_per_texel": 8.31,
+  "material": "hedge"
+ },
+ "marble_dark": {
+  "res": 512,
+  "area_m2": 113.0,
+  "cm_per_texel": 2.8,
+  "material": "marble_dark"
+ },
+ "marble_dark_in": {
+  "res": 2048,
+  "area_m2": 349.3,
+  "cm_per_texel": 1.23,
+  "material": "marble_dark"
+ },
+ "marble_floor": {
+  "res": 4096,
+  "area_m2": 1996.0,
+  "cm_per_texel": 1.47,
+  "material": "marble_floor"
+ },
+ "marble_white": {
+  "res": 1024,
+  "area_m2": 1197.8,
+  "cm_per_texel": 4.56,
+  "material": "marble_white"
+ },
+ "marble_white_in": {
+  "res": 4096,
+  "area_m2": 2282.5,
+  "cm_per_texel": 1.57,
+  "material": "marble_white"
+ },
+ "metal_black": {
+  "res": 1024,
+  "area_m2": 192.7,
+  "cm_per_texel": 1.83,
+  "material": "metal_black"
+ },
+ "paving": {
+  "res": 1024,
+  "area_m2": 1500.4,
+  "cm_per_texel": 5.1,
+  "material": "paving"
+ },
+ "plaster": {
+  "res": 1024,
+  "area_m2": 998.4,
+  "cm_per_texel": 4.16,
+  "material": "plaster"
+ },
+ "plaster_in": {
+  "res": 4096,
+  "area_m2": 1802.8,
+  "cm_per_texel": 1.4,
+  "material": "plaster"
+ },
+ "pool_tile": {
+  "res": 1024,
+  "area_m2": 544.7,
+  "cm_per_texel": 3.07,
+  "material": "pool_tile"
+ },
+ "props": {
+  "res": 256,
+  "area_m2": 15.5,
+  "cm_per_texel": 2.07,
+  "material": "props"
+ },
+ "props_gloss": {
+  "res": 256,
+  "area_m2": 2.2,
+  "cm_per_texel": 0.79,
+  "material": "props_gloss"
+ },
+ "teak": {
+  "res": 1024,
+  "area_m2": 483.1,
+  "cm_per_texel": 2.89,
+  "material": "teak"
+ },
+ "travertine": {
+  "res": 1024,
+  "area_m2": 1436.0,
+  "cm_per_texel": 4.99,
+  "material": "travertine"
+ },
+ "travertine_in": {
+  "res": 1024,
+  "area_m2": 94.9,
+  "cm_per_texel": 1.28,
+  "material": "travertine"
+ },
+ "walnut": {
+  "res": 1024,
+  "area_m2": 161.1,
+  "cm_per_texel": 1.67,
+  "material": "walnut"
+ }
+}
