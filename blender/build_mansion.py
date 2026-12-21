@@ -9,7 +9,9 @@ Coordinates: Blender Z-up, metres. The street is toward -Y, the backyard toward 
 Geometry is accumulated per material and emitted as one mesh per material, which keeps
 the exported GLB light (few draw calls) and lets the website restyle by material name.
 """
-import bpy, bmesh, math, json, os
+import bpy, bmesh, math, json, os, time, random
+T0 = time.time()
+def tlog(*a): print(f"[{time.time() - T0:6.1f}s]", *a, flush=True)
 from mathutils import Matrix, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,6 +56,12 @@ MATS = {
     "leaves_cypress": dict(tex="leaves_cypress.png", rough=0.7, cards=True),
     "water":        dict(col=(0.05, 0.45, 0.6), rough=0.02, alpha=0.75),
     "art":          dict(col=(0.75, 0.55, 0.35), rough=0.6),
+    # props share one colour-swatch texture: each face's UVs point at one swatch (books, towels, ceramics)
+    "props":        dict(tex="palette.png", rough=0.75, lm=True),
+    "props_gloss":  dict(tex="palette.png", rough=0.2, lm=True),
+    "gravel":       dict(tex="gravel.jpg", normal="gravel_n.jpg", rough=0.9, tile=1.4, lm=True),
+    "grass_tufts":  dict(tex="grass_tuft.png", rough=0.8, cards=True),
+    "flower_cards": dict(tex="flower_card.png", rough=0.7, cards=True),
 }
 GEO = {k: dict(v=[], f=[], s=[], fuv=[]) for k in MATS}
 LIGHTS = []   # point lights for the website: {pos, color, intensity, distance}
@@ -148,6 +156,165 @@ def crystal(c, r=0.05, h=0.16):
 
 def quad(mat, pts):
     add_mesh(mat, pts, [(0, 1, 2, 3)])
+
+# ----------------------------------------------------------------------------
+# Soft furniture shapes
+# ----------------------------------------------------------------------------
+PAL_N = 8                      # palette.png is an 8x8 grid of colour swatches (see make_textures.py)
+def pal(c):
+    """UV at the centre of palette swatch c (row-major from the top-left)."""
+    return ((c % PAL_N + 0.5) / PAL_N, 1.0 - (c // PAL_N + 0.5) / PAL_N)
+
+# swatch numbers in palette.png
+LINEN, NAVY, RED, GREEN, OCHRE, CHARCOAL, CREAM, TERRACOTTA, SLATE, OLIVE, BURGUNDY, SAND, SAGE, BLACK, CELADON, \
+    WHITE, LEMON, APPLE, ORANGE, OAK, STONE, RUST, PINK, LEAF, PAGES, STRIPE = range(26)
+
+def add_painted(mat, verts, faces, colour, smooth=True, M=None):
+    uv = pal(colour)
+    add_mesh(mat, verts, faces, smooth, M, [[uv] * len(f) for f in faces])
+
+def _axis_pts(h, r, inner):
+    band = [-h + r * (1 - math.cos(t)) for t in (0, math.pi / 4, math.pi / 2)]
+    mid = [-h + r + (2 * h - 2 * r) * k / (inner + 1) for k in range(1, inner + 1)]
+    return band + mid + [-v for v in reversed(band)]
+
+def rbox_geo(size, r, puff=0.0, inner=2, sag=0.0):
+    """Rounded box (every edge and corner rounded with radius r), optionally puffed up in the middle
+    like a cushion and sagging where someone would sit. Returns (verts, faces) centred at the origin."""
+    hx, hy, hz = (v / 2 for v in size)
+    r = min(r, 0.95 * min(hx, hy, hz))
+    ax = [_axis_pts(h, r, inner) for h in (hx, hy, hz)]
+    idx, verts = {}, []
+    def vid(i, j, k):
+        key = (i, j, k)
+        if key not in idx:
+            p = Vector((ax[0][i], ax[1][j], ax[2][k]))
+            c = Vector((max(-hx + r, min(hx - r, p.x)), max(-hy + r, min(hy - r, p.y)), max(-hz + r, min(hz - r, p.z))))
+            d = p - c
+            q = c + d.normalized() * r if d.length > 1e-9 else p
+            w = (1 - (q.x / hx) ** 2) * (1 - (q.y / hy) ** 2)
+            if puff: q.z *= 1 + puff * w
+            if sag and q.z > 0: q.z -= sag * w * w
+            idx[key] = len(verts); verts.append(tuple(q))
+        return idx[key]
+    I, J, K = len(ax[0]) - 1, len(ax[1]) - 1, len(ax[2]) - 1
+    f = []
+    for a in range(I):
+        for b in range(J):
+            f.append((vid(a, b, 0), vid(a, b + 1, 0), vid(a + 1, b + 1, 0), vid(a + 1, b, 0)))
+            f.append((vid(a, b, K), vid(a + 1, b, K), vid(a + 1, b + 1, K), vid(a, b + 1, K)))
+    for a in range(I):
+        for c in range(K):
+            f.append((vid(a, 0, c), vid(a + 1, 0, c), vid(a + 1, 0, c + 1), vid(a, 0, c + 1)))
+            f.append((vid(a, J, c), vid(a, J, c + 1), vid(a + 1, J, c + 1), vid(a + 1, J, c)))
+    for b in range(J):
+        for c in range(K):
+            f.append((vid(0, b, c), vid(0, b, c + 1), vid(0, b + 1, c + 1), vid(0, b + 1, c)))
+            f.append((vid(I, b, c), vid(I, b + 1, c), vid(I, b + 1, c + 1), vid(I, b, c + 1)))
+    return verts, f
+
+def rbox(mat, size, r, M, puff=0.0, sag=0.0, colour=None, inner=1):
+    v, f = rbox_geo(size, r, puff, inner, sag)
+    if colour is None: add_mesh(mat, v, f, True, M)
+    else: add_painted(mat, v, f, colour, True, M)
+
+def piping(mat, w, d, r, tube, M, seg=3):
+    """A welt seam: a thin tube following a rounded rectangle (w x d, corner radius r) in the XY plane."""
+    hx, hy = w / 2 - r, d / 2 - r
+    path = []
+    for (cx, cy, a0) in ((hx, hy, 0), (-hx, hy, 90), (-hx, -hy, 180), (hx, -hy, 270)):
+        for k in range(seg):
+            a = math.radians(a0 + 90 * k / seg)
+            path.append(Vector((cx + r * math.cos(a), cy + r * math.sin(a), 0)))
+    n, sides = len(path), 5
+    v, f = [], []
+    up = Vector((0, 0, 1))
+    for i, p in enumerate(path):
+        t = (path[(i + 1) % n] - path[i - 1]).normalized()
+        side = t.cross(up).normalized()
+        for k in range(sides):
+            a = 2 * math.pi * k / sides
+            v.append(tuple(p + tube * (math.cos(a) * side + math.sin(a) * up)))
+    for i in range(n):
+        for k in range(sides):
+            i2, k2 = (i + 1) % n, (k + 1) % sides
+            f.append((i * sides + k, i2 * sides + k, i2 * sides + k2, i * sides + k2))
+    add_mesh(mat, v, f, True, M)
+
+def cushion(mat, size, M, puff=0.18, sag=0.0, welt=True):
+    """Upholstered cushion: puffy rounded block with a piped seam around its top and bottom edges."""
+    w, d, h = size
+    r = min(0.05, h * 0.45)
+    rbox(mat, size, r, M, puff=puff, sag=sag)
+    if welt:
+        for z in (h / 2 - r * 0.45, -h / 2 + r * 0.45):
+            piping(mat, w - r * 0.35, d - r * 0.35, r * 0.9, 0.006, M @ xform((0, 0, z)))
+
+def pillow(mat, w, h, t, M, colour=None, n=10):
+    """Throw pillow: two puffed panels sewn together at a seam, corners pinched."""
+    v, f = [], []
+    for side in (1, -1):
+        base = len(v)
+        for j in range(n + 1):
+            for i in range(n + 1):
+                u, s_ = -1 + 2 * i / n, -1 + 2 * j / n
+                z = side * t / 2 * max(0.0, 1 - abs(u) ** 2.6) ** 0.55 * max(0.0, 1 - abs(s_) ** 2.6) ** 0.55
+                pinch = 1 - 0.07 * (abs(u) * abs(s_)) ** 3
+                v.append((u * w / 2 * pinch, s_ * h / 2 * pinch, z))
+        for j in range(n):
+            for i in range(n):
+                a = base + j * (n + 1) + i
+                q = (a, a + 1, a + n + 2, a + n + 1)
+                f.append(q if side > 0 else q[::-1])
+    if colour is None: add_mesh(mat, v, f, True, M)
+    else: add_painted(mat, v, f, colour, True, M)
+
+def lathe(mat, prof, M, seg=28, colour=None, smooth=True):
+    """Surface of revolution about Z from a profile [(radius, z), ...] (bottom to top)."""
+    v, f = [], []
+    for (r, z) in prof:
+        for k in range(seg):
+            a = 2 * math.pi * k / seg
+            v.append((r * math.cos(a), r * math.sin(a), z))
+    for j in range(len(prof) - 1):
+        for k in range(seg):
+            k2 = (k + 1) % seg
+            f.append((j * seg + k, j * seg + k2, (j + 1) * seg + k2, (j + 1) * seg + k))
+    if colour is None: add_mesh(mat, v, f, smooth, M)
+    else: add_painted(mat, v, f, colour, smooth, M)
+
+def leg(mat, x, y, z0, z1, r0, r1=None):
+    cyl(mat, x, y, z0, z1, r0, r1 if r1 is not None else r0, 12)
+
+def duvet(mat, x0, x1, y0, y1, ztop, drop, seed=1):
+    """Bed cover draped over the mattress: soft folds on top, hanging down three sides (not the head end
+    at y1), flaring slightly at the hem."""
+    rng = random.Random(seed)
+    ph = [rng.uniform(0, 6.28) for _ in range(6)]
+    nx, ny = 26, 22
+    X0, X1, Y0 = x0 - drop, x1 + drop, y0 - drop
+    v, f = [], []
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            x = X0 + (X1 - X0) * i / nx; y = Y0 + (y1 - Y0) * j / ny
+            ex = max(x0 - x, x - x1, 0.0); ey = max(y0 - y, 0.0)
+            e = max(ex, ey)
+            cx = min(max(x, x0), x1); cy = min(max(y, y0), y1)
+            fold = 0.012 * math.sin(x * 7 + ph[0]) * math.sin(y * 5 + ph[1]) + 0.008 * math.sin(x * 13 + y * 4 + ph[2])
+            if e <= 0:
+                v.append((x, y, ztop + 0.03 + fold))
+            else:
+                k = min(e, drop) / drop
+                flare = 0.04 * k ** 2
+                wob = 0.018 * math.sin((cx + cy) * 11 + ph[3]) * k
+                ox = (1 if x > x1 else -1 if x < x0 else 0); oy = -1 if y < y0 else 0
+                rnd = 0.035 * (1 - math.cos(min(e / 0.06, 1.0) * math.pi / 2))   # rounded over the edge
+                v.append((cx + ox * (rnd + flare + wob), cy + oy * (rnd + flare + wob), ztop + 0.03 - min(e, drop) + fold * (1 - k)))
+    for j in range(ny):
+        for i in range(nx):
+            a = j * (nx + 1) + i
+            f.append((a, a + 1, a + nx + 2, a + nx + 1))
+    add_mesh(mat, v, f, True)
 
 def rects_minus(x0, x1, y0, y1, holes):
     """Split rectangle into cells that avoid the hole rectangles."""
@@ -289,8 +456,8 @@ for i in range(4):
 box("paving", -15, 15, -36, -11.2, G0, G0 + 0.03)
 box("paving", -3.6, 3.6, -140, -36, G0, G0 + 0.03)
 # rear garden gravel paths (cross axis to the fountain)
-box("paving", -1.6, 1.6, 35.8, 72, G0, G0 + 0.02)
-box("paving", -24, 24, FOUNT_BACK[1] - 1.6, FOUNT_BACK[1] + 1.6, G0, G0 + 0.02)
+box("gravel", -1.6, 1.6, 35.8, 72, G0, G0 + 0.02)
+box("gravel", -24, 24, FOUNT_BACK[1] - 1.6, FOUNT_BACK[1] + 1.6, G0, G0 + 0.02)
 
 # ----------------------------------------------------------------------------
 # HOUSE SHELL
@@ -512,15 +679,80 @@ box("art", -21.48, -21.45, 3.0, 4.2, F1 + 1.6, F1 + 3.6)
 # rug
 box("fabric_grey", -20.2, -10.6, -4.6, 4.6, F1 + 0.005, F1 + 0.025)
 
-def sofa(x0, x1, y0, y1, facing, mat="fabric_cream"):
-    """Low modern sofa; facing in {'+y','-y','+x','-x'} gives the direction a sitter looks."""
-    box("walnut", x0 + 0.05, x1 - 0.05, y0 + 0.05, y1 - 0.05, F1, F1 + 0.12)
-    box(mat, x0, x1, y0, y1, F1 + 0.12, F1 + 0.45)
-    t = 0.22
-    if facing == "+y": box(mat, x0, x1, y0, y0 + t, F1 + 0.45, F1 + 0.85)
-    if facing == "-y": box(mat, x0, x1, y1 - t, y1, F1 + 0.45, F1 + 0.85)
-    if facing == "+x": box(mat, x0, x0 + t, y0, y1, F1 + 0.45, F1 + 0.85)
-    if facing == "-x": box(mat, x1 - t, x1, y0, y1, F1 + 0.45, F1 + 0.85)
+ROT = {"+y": 0.0, "-y": math.pi, "+x": -math.pi / 2, "-x": math.pi / 2}
+
+def sofa(x0, x1, y0, y1, facing, mat="fabric_cream", pillows=(SLATE, OCHRE), legs=False, arms=True):
+    """Upholstered sofa (or armchair): recessed plinth or turned legs, a base deck, piped seat and back
+    cushions, rounded arms and throw pillows. facing gives the direction a sitter looks."""
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    Lw, D = (x1 - x0, y1 - y0) if facing in ("+y", "-y") else (y1 - y0, x1 - x0)
+    M = xform((cx, cy, F1), ROT[facing])
+    base = 0.12 if legs else 0.1
+    if legs:
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                p = M @ Vector((sx * (Lw / 2 - 0.08), sy * (D / 2 - 0.08), 0))
+                leg("walnut", p.x, p.y, F1, F1 + base + 0.01, 0.022, 0.015)
+    else:
+        obox("walnut", (Lw - 0.14, D - 0.14, base), M @ xform((0, 0, base / 2)))
+    rbox(mat, (Lw, D, 0.2), 0.03, M @ xform((0, 0, base + 0.1)))
+    deck = base + 0.2
+    arm = 0.17 if arms else 0.0
+    if arms:
+        for sx in (-1, 1):
+            cushion(mat, (arm, D, 0.36), M @ xform((sx * (Lw / 2 - arm / 2), 0, deck + 0.12)), puff=0.03, welt=False)
+    rbox(mat, (Lw - 2 * arm, 0.11, 0.42), 0.04, M @ xform((0, -D / 2 + 0.055, deck + 0.21)))   # back frame
+    bd = 0.2
+    sd = D - 0.11 - bd + 0.04
+    n = max(1, round((Lw - 2 * arm) / 0.95)); cw = (Lw - 2 * arm) / n
+    for k in range(n):
+        x = -Lw / 2 + arm + cw * (k + 0.5)
+        cushion(mat, (cw - 0.012, sd, 0.16), M @ xform((x, D / 2 - sd / 2, deck + 0.08)), puff=0.12, sag=0.012)
+        cushion(mat, (cw - 0.012, bd, 0.44), M @ xform((x, -D / 2 + 0.11 + bd / 2 - 0.02, deck + 0.16 + 0.22), rx=0.12), puff=0.2)
+    for i, col in enumerate(pillows or ()):
+        sx = -1 if i % 2 == 0 else 1
+        x = sx * (Lw / 2 - arm - 0.3)
+        pillow("props", 0.46, 0.46, 0.15, M @ xform((x, -D / 2 + 0.11 + bd + 0.07, deck + 0.16 + 0.22), rz=-sx * 0.18, rx=math.pi / 2 + 0.32), col)
+
+def chair(x, y, rz, mat="fabric_cream", z0=None):
+    """Dining chair: tapered walnut legs, an upholstered seat and a softly curved back."""
+    z0 = F1 if z0 is None else z0
+    M = xform((x, y, z0), rz)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            p = M @ Vector((sx * 0.2, sy * 0.19, 0))
+            leg("walnut", p.x, p.y, z0, z0 + 0.42, 0.017, 0.012)
+    cushion(mat, (0.48, 0.46, 0.07), M @ xform((0, 0.01, 0.455)), puff=0.25, welt=True)
+    rbox(mat, (0.46, 0.06, 0.46), 0.025, M @ xform((0, -0.22, 0.76), rx=0.1), puff=0.0)
+    for sx in (-1, 1):
+        p = M @ Vector((sx * 0.2, -0.21, 0))
+        cyl("walnut", p.x, p.y, z0 + 0.42, z0 + 0.6, 0.012, 0.012, 8)
+
+def book(x, y, z, w, d, h, rz, colour):
+    rbox("props", (w, d, h), 0.004, xform((x, y, z + h / 2), rz), colour=colour, inner=1)
+
+def books(x, y, z, rz, cols, seed=0):
+    rng = random.Random(seed)
+    for c in cols:
+        w, d, h = rng.uniform(0.2, 0.3), rng.uniform(0.15, 0.22), rng.uniform(0.025, 0.05)
+        book(x, y, z, w, d, h, rz + rng.uniform(-0.12, 0.12), c)
+        z += h
+
+def bowl(x, y, z, r, colour, mat="props_gloss"):
+    lathe(mat, [(0.0, 0.0), (r * 0.45, 0.0), (r * 0.5, 0.005), (r * 0.85, r * 0.3), (r, r * 0.55), (r * 0.96, r * 0.56),
+                (r * 0.8, r * 0.33), (r * 0.4, r * 0.06), (0.0, r * 0.05)], xform((x, y, z)), colour=colour)
+
+def vase(x, y, z, h, r, colour, mat="props_gloss"):
+    lathe(mat, [(0.0, 0.0), (r * 0.7, 0.0), (r, h * 0.25), (r * 0.95, h * 0.55), (r * 0.45, h * 0.85), (r * 0.5, h),
+                (r * 0.42, h * 0.98), (r * 0.36, h * 0.85), (0.0, h * 0.8)], xform((x, y, z)), colour=colour)
+
+def fruit(x, y, z, r, colour):
+    prof = [(r * math.sin(math.pi * k / 8), z - r * math.cos(math.pi * k / 8)) for k in range(9)]
+    lathe("props", [(pr, pz - z) for pr, pz in prof], xform((x, y, z + r)), seg=12, colour=colour)
+
+def plate(x, y, z, r=0.14):
+    lathe("props_gloss", [(0.0, 0.0), (r * 0.6, 0.0), (r * 0.65, 0.006), (r, 0.016), (r * 0.97, 0.019),
+                          (r * 0.6, 0.009), (0.0, 0.009)], xform((x, y, z)), seg=32, colour=WHITE)
 
 def sofa_at(level, *a, **k):
     global F1
@@ -534,10 +766,14 @@ for (cx, cy) in ((-15.8, 0.0),):
     box("walnut", cx - 1.1, cx + 1.1, cy - 0.45, cy + 0.45, F1, F1 + 0.32)
     sphere("gold", (cx - 0.6, cy, F1 + 0.55), 0.13, 16, 10)
     cyl("marble_white", cx + 0.5, cy + 0.1, F1 + 0.42, F1 + 0.6, 0.18, 0.18, 24)
+# coffee-table styling: a stack of books, a low bowl, a small vase
+books(-16.6, 0.15, F1 + 0.42, 0.3, [NAVY, CREAM, TERRACOTTA], 1)
+bowl(-15.1, -0.2, F1 + 0.42, 0.2, CELADON)
+vase(-14.6, 0.35, F1 + 0.42, 0.28, 0.07, BLACK)
+books(-11.5, -2.2, F1 + 0.46, 1.4, [SLATE, PAGES], 2)       # on the sofa's end
 # lounge chairs facing the garden
 for x in (-8.2, -6.8):
-    obox("fabric_sand", (0.9, 0.9, 0.4), xform((x, 5.6, F1 + 0.3)))
-    obox("fabric_sand", (0.9, 0.18, 0.5), xform((x, 5.1, F1 + 0.7)))
+    sofa(x - 0.45, x + 0.45, 5.1, 6.05, "+y", mat="fabric_sand", pillows=(OCHRE,) if x < -7 else (), legs=True)
 # indoor olive trees in marble planters
 import random
 TRNG = random.Random(5)
@@ -597,23 +833,28 @@ box("walnut", 15.1, 20.1, -3.8, -2.9, F1, F1 + 0.88)
 for x in (15.9, 17.1, 18.3, 19.5):   # bar stools
     cyl("gold", x, -4.3, F1, F1 + 0.65, 0.03, 0.03, 8)
     cyl("gold", x, -4.3, F1, F1 + 0.02, 0.22, 0.22, 16)
-    cyl("fabric_cream", x, -4.3, F1 + 0.65, F1 + 0.75, 0.22, 0.22, 20)
+    lathe("fabric_cream", [(0.0, 0.0), (0.2, 0.0), (0.22, 0.02), (0.225, 0.06), (0.21, 0.09), (0.15, 0.105), (0.0, 0.11)],
+          xform((x, -4.3, F1 + 0.65)), seg=24)
 # dining table for ten
 box("marble_white", 11.3, 15.7, 2.3, 3.7, F1 + 0.72, F1 + 0.78)
 box("marble_dark", 11.8, 12.4, 2.6, 3.4, F1, F1 + 0.72)
 box("marble_dark", 14.6, 15.2, 2.6, 3.4, F1, F1 + 0.72)
 for i in range(4):
     x = 11.9 + i * 1.2
-    for (y, s) in ((1.75, -1), (4.25, 1)):
-        box("fabric_cream", x - 0.25, x + 0.25, y - 0.25, y + 0.25, F1 + 0.42, F1 + 0.5)
-        box("fabric_cream", x - 0.25, x + 0.25, y + s * 0.22 - 0.04, y + s * 0.22 + 0.04, F1 + 0.5, F1 + 1.05)
-        for (dx, dy) in ((-0.2, -0.2), (0.2, -0.2), (-0.2, 0.2), (0.2, 0.2)):
-            box("gold", x + dx - 0.015, x + dx + 0.015, y + dy - 0.015, y + dy + 0.015, F1, F1 + 0.42)
-for y in (3.0,):
-    box("fabric_cream", 10.5, 11.0, y - 0.25, y + 0.25, F1 + 0.42, F1 + 0.5)
-    box("fabric_cream", 10.5, 10.58, y - 0.25, y + 0.25, F1 + 0.5, F1 + 1.15)
-    box("fabric_cream", 16.0, 16.5, y - 0.25, y + 0.25, F1 + 0.42, F1 + 0.5)
-    box("fabric_cream", 16.42, 16.5, y - 0.25, y + 0.25, F1 + 0.5, F1 + 1.15)
+    chair(x, 1.75, 0.0); chair(x, 4.25, math.pi)
+    plate(x, 2.62, F1 + 0.78); plate(x, 3.38, F1 + 0.78)
+chair(10.75, 3.0, -math.pi / 2); chair(16.25, 3.0, math.pi / 2)
+plate(11.55, 3.0, F1 + 0.78); plate(15.45, 3.0, F1 + 0.78)
+vase(13.5, 3.0, F1 + 0.78, 0.42, 0.1, WHITE)
+bowl(12.7, 3.05, F1 + 0.78, 0.16, SAND, mat="props")
+# kitchen island: fruit bowl, cutting board, a vase and stacked cookbooks
+bowl(16.4, -3.2, F1 + 0.96, 0.22, WHITE)
+for k, c in enumerate((LEMON, APPLE, ORANGE, LEMON, APPLE)):
+    a_ = k * 1.3
+    fruit(16.4 + 0.1 * math.cos(a_), -3.2 + 0.1 * math.sin(a_), F1 + 0.96 + 0.04 + 0.03 * (k > 2), 0.04, c)
+obox("walnut", (0.45, 0.3, 0.025), xform((18.2, -3.15, F1 + 0.9725), 0.2))
+vase(19.6, -3.3, F1 + 0.96, 0.3, 0.06, SAGE)
+books(21.0, -5.8, F1 + 0.95, 1.57, [RED, CREAM, OLIVE], 3)
 # foyer console against the east wall
 box("walnut", 4.4, 4.97, -6.5, -3.5, F1 + 0.7, F1 + 0.85)
 box("gold", 4.5, 4.55, -6.4, -6.35, F1, F1 + 0.7); box("gold", 4.5, 4.55, -3.65, -3.6, F1, F1 + 0.7)
@@ -621,31 +862,42 @@ box("art", 4.95, 4.96, -6.2, -3.8, F1 + 1.4, F1 + 3.2)
 cyl("marble_dark", 4.7, -5.6, F1 + 0.85, F1 + 1.3, 0.12, 0.16, 20)
 
 # --- UPPER FLOOR: bedrooms --------------------------------------------------
-def bed(cx, cy):
-    box("walnut", cx - 1.2, cx + 1.2, cy - 1.15, cy + 1.15, F2, F2 + 0.3)
-    box("fabric_cream", cx - 1.1, cx + 1.1, cy - 1.1, cy + 1.05, F2 + 0.3, F2 + 0.6)
-    box("fabric_sand", cx - 1.12, cx + 1.12, cy - 0.2, cy + 0.6, F2 + 0.6, F2 + 0.64)
-    box("walnut", cx - 1.5, cx + 1.5, cy - 1.35, cy - 1.15, F2, F2 + 1.4)
-    for s in (-1, 1):
-        box("fabric_cream", cx + s * 0.55 - 0.45, cx + s * 0.55 + 0.45, cy - 1.1, cy - 0.85, F2 + 0.6, F2 + 0.95)
-        box("walnut", cx + s * 1.9 - 0.3, cx + s * 1.9 + 0.3, cy - 1.15, cy - 0.65, F2, F2 + 0.5)
-        sphere("crystal", (cx + s * 1.9, cy - 0.9, F2 + 0.65), 0.12, 12, 8)
+def bed(cx, cy, seed=0):
+    box("walnut", cx - 1.2, cx + 1.2, cy - 1.15, cy + 1.15, F2, F2 + 0.28)
+    rbox("fabric_cream", (2.2, 2.15, 0.26), 0.05, xform((cx, cy - 0.03, F2 + 0.41)))                   # mattress
+    duvet("fabric_cream", cx - 1.1, cx + 1.1, cy - 0.55, cy + 1.12, F2 + 0.54, 0.3, seed)
+    rbox("fabric_sand", (2.3, 0.6, 0.05), 0.02, xform((cx, cy + 0.78, F2 + 0.6)), puff=0.4)          # throw
+    cushion("fabric_sand", (3.0, 0.14, 1.0), xform((cx, cy - 1.26, F2 + 0.75)), puff=0.08)         # headboard
+    for s_ in (-1, 1):
+        pillow("fabric_cream", 0.75, 0.5, 0.16, xform((cx + s_ * 0.5, cy - 0.85, F2 + 0.72), rx=1.15))
+        pillow("props", 0.5, 0.5, 0.14, xform((cx + s_ * 0.32, cy - 0.62, F2 + 0.75), rz=s_ * 0.1, rx=1.2), SAGE if s_ < 0 else OCHRE)
+        box("walnut", cx + s_ * 1.9 - 0.3, cx + s_ * 1.9 + 0.3, cy - 1.15, cy - 0.65, F2, F2 + 0.5)
+        sphere("crystal", (cx + s_ * 1.9, cy - 0.9, F2 + 0.65), 0.12, 12, 8)
+    books(cx + 1.85, cy - 0.85, F2 + 0.5, 0.2, [LINEN, SLATE], seed + 4)
     box("fabric_grey", cx - 2.2, cx + 2.2, cy - 0.6, cy + 2.6, F2 + 0.005, F2 + 0.02)
-bed(-17.5, -4.6); bed(17.5, -4.6); bed(-9.0, -4.6); bed(9.0, -4.6)
+bed(-17.5, -4.6, 1); bed(17.5, -4.6, 2); bed(-9.0, -4.6, 3); bed(9.0, -4.6, 4)
 for x in (-17.5, 17.5):
-    obox("fabric_sand", (1.0, 0.9, 0.45), xform((x - 1.2, 4.2, F2 + 0.3)))
-    obox("fabric_sand", (1.0, 0.9, 0.45), xform((x + 1.2, 4.2, F2 + 0.3)))
+    for sx in (-1, 1):
+        sofa_at(F2, x + sx * 1.2 - 0.5, x + sx * 1.2 + 0.5, 3.75, 4.65, "+y", mat="fabric_sand", pillows=(), legs=True)
     cyl("marble_dark", x, 4.2, F2, F2 + 0.45, 0.35, 0.35, 24)
 
 # --- BALCONY furniture --------------------------------------------------------
-def lounger(x, y, z, rz=0.0, recline=True):
+def lounger(x, y, z, rz=0.0, recline=True, towel=None):
     M = xform((x, y, z), rz)
-    obox("teak", (0.8, 2.0, 0.12), M @ xform((0, 0, 0.28)))
+    obox("teak", (0.8, 2.0, 0.06), M @ xform((0, 0, 0.31)))
+    for k in range(9):                                   # slatted frame sides and cross rails
+        obox("teak", (0.8, 0.05, 0.03), M @ xform((0, -0.9 + k * 0.225, 0.265)))
     for (dx, dy) in ((-0.33, -0.85), (0.33, -0.85), (-0.33, 0.85), (0.33, 0.85)):
         obox("teak", (0.06, 0.06, 0.28), M @ xform((dx, dy, 0.14)))
-    obox("fabric_cream", (0.74, 1.3, 0.1), M @ xform((0, 0.3, 0.39)))
+    cushion("fabric_cream", (0.74, 1.3, 0.09), M @ xform((0, 0.3, 0.385)), puff=0.3)
     if recline:
-        obox("fabric_cream", (0.74, 0.75, 0.1), M @ xform((0, -0.62, 0.58), rx=math.radians(-40)))
+        cushion("fabric_cream", (0.74, 0.75, 0.09), M @ xform((0, -0.62, 0.58), rx=math.radians(-40)), puff=0.3)
+    if towel == "folded":
+        rbox("props", (0.42, 0.32, 0.05), 0.015, M @ xform((0.05, 0.62, 0.455), rz=0.12), puff=0.2, colour=LINEN)
+        rbox("props", (0.42, 0.32, 0.02), 0.008, M @ xform((0.05, 0.62, 0.49), rz=0.12), colour=STRIPE)
+    elif towel == "rolled":
+        lathe("props", [(0.0, -0.26), (0.06, -0.26), (0.075, -0.25), (0.075, 0.25), (0.06, 0.26), (0.0, 0.26)],
+              M @ xform((0, -0.35, 0.72), ry=math.pi / 2, rx=math.radians(-40)), seg=16, colour=LINEN)
 
 for x in (-14.0, -12.6):
     lounger(x, 10.0, F2, math.pi)
@@ -655,7 +907,7 @@ cyl("marble_white", 12.0, 10.0, F2 + 0.7, F2 + 0.75, 0.6, 0.6, 32)
 cyl("gold", 12.0, 10.0, F2, F2 + 0.7, 0.05, 0.05, 8)
 for k in range(4):
     a = k * math.pi / 2 + 0.4
-    obox("fabric_cream", (0.5, 0.5, 0.45), xform((12 + 0.95 * math.cos(a), 10 + 0.95 * math.sin(a), F2 + 0.23), rz=a))
+    chair(12 + 0.95 * math.cos(a), 10 + 0.95 * math.sin(a), a - math.pi / 2, z0=F2)
 olive(-16.2, 11.2, F2, 2.0, 0.8); olive(16.2, 11.2, F2, 2.0, 0.8)
 # (no centre olives: they would block the view from the balcony door)
 
@@ -663,7 +915,7 @@ olive(-16.2, 11.2, F2, 2.0, 0.8); olive(16.2, 11.2, F2, 2.0, 0.8)
 # POOL TERRACE
 # ----------------------------------------------------------------------------
 for i, x in enumerate((-12.0, -9.6, -7.2, -3.0, -0.6, 1.8)):
-    lounger(x, 13.0, F1, 0.0)
+    lounger(x, 13.0, F1, 0.0, towel=("folded", "rolled", None)[i % 3])
 for x in (-4.8, 4.0):                      # market umbrellas
     cyl("metal_black", x, 13.4, F1, F1 + 2.6, 0.03, 0.03, 8)
     cyl("fabric_cream", x, 13.4, F1 + 2.2, F1 + 2.75, 1.6, 0.05, 16, smooth=False, caps=False)
@@ -672,15 +924,17 @@ for x in (-4.8, 4.0):                      # market umbrellas
 # side tables
 for x in (-10.8, -1.8):
     cyl("marble_white", x, 13.2, F1, F1 + 0.45, 0.22, 0.22, 16)
+    for k, c in enumerate((LINEN, STRIPE, LINEN)):
+        rbox("props", (0.3, 0.22, 0.045), 0.015, xform((x, 13.2, F1 + 0.475 + k * 0.045), rz=0.1 * k), puff=0.15, colour=c)
 
 # outdoor lounge with fire table on teak deck
 cyl("marble_dark", -20.3, 29.5, F1 + 0.05, F1 + 0.45, 1.1, 1.1, 40)
 box("fire", -20.9, -19.7, 29.35, 29.65, F1 + 0.45, F1 + 0.55)
 light((-20.3, 29.5, F1 + 1.0), (1.0, 0.5, 0.2), 6, 8, "firepit")
 F1_save = F1
-sofa_at(F1 + 0.05, -23.5, -17.1, 26.2, 27.2, "+y", mat="fabric_sand")
-sofa_at(F1 + 0.05, -23.5, -17.1, 31.8, 32.8, "-y", mat="fabric_sand")
-sofa_at(F1 + 0.05, -25.4, -24.4, 27.4, 31.6, "+x", mat="fabric_sand")
+sofa_at(F1 + 0.05, -23.5, -17.1, 26.2, 27.2, "+y", mat="fabric_sand", pillows=(STRIPE, LINEN, NAVY))
+sofa_at(F1 + 0.05, -23.5, -17.1, 31.8, 32.8, "-y", mat="fabric_sand", pillows=(LINEN, STRIPE))
+sofa_at(F1 + 0.05, -25.4, -24.4, 27.4, 31.6, "+x", mat="fabric_sand", pillows=(NAVY,))
 
 # cabana / pool house (east)
 CX0, CX1, CY0, CY1 = 15.0, 25.0, 26.0, 33.0
@@ -697,7 +951,9 @@ for x in (CX0 + 1.8, CX0 + 3.4, CX0 + 5.0):
 light((CX0 + 3.4, CY1 - 1.5, F1 + 2.2), (1.0, 0.85, 0.62), 8, 9, "cabana")
 # daybed
 box("teak", CX0 + 6.6, CX1 - 0.8, CY0 + 2.0, CY1 - 0.9, F1, F1 + 0.35)
-box("fabric_cream", CX0 + 6.7, CX1 - 0.9, CY0 + 2.1, CY1 - 1.0, F1 + 0.35, F1 + 0.6)
+cushion("fabric_cream", (CX1 - CX0 - 7.6, CY1 - CY0 - 3.1, 0.22), xform(((CX0 + 6.7 + CX1 - 0.9) / 2, (CY0 + 2.1 + CY1 - 1.0) / 2, F1 + 0.46)), puff=0.1)
+for k, c in enumerate((SLATE, SAND, OCHRE)):
+    pillow("props", 0.55, 0.55, 0.16, xform((CX0 + 7.6 + k * 0.7, CY1 - 1.25, F1 + 0.78), rz=0.1 * (k - 1), rx=math.pi / 2 + 0.3), c)
 
 # low hedges framing the terrace edge (gap at the steps)
 for (a, b) in ((-26, -7.4), (7.4, 26)):
@@ -750,6 +1006,50 @@ box("hedge", 5.0, HW, -42.0, -40.8, G0, G0 + 3.0)
 for x in (-5.4, 4.6):
     box("marble_white", x, x + 0.8, -42.2, -40.6, G0, G0 + 3.6)
     sphere("gold", (x + 0.4, -41.4, G0 + 3.9), 0.25, 16, 10)
+# lawn edging: alpha-card grass tufts where the lawn meets paths, drive and hedges near the camera stops
+GRNG = random.Random(21)
+def tuft(x, y, s=1.0):
+    size = GRNG.uniform(0.22, 0.42) * s
+    yaw = GRNG.uniform(0, math.pi)
+    for k in range(2):                                 # two crossed cards
+        card("grass_tufts", (x, y, G0 + size * 0.12), size, yaw + k * math.pi / 2, GRNG.uniform(-0.15, 0.15))
+
+def edge(x0, y0, x1, y1, step=0.32, off=0.12):
+    L = math.hypot(x1 - x0, y1 - y0); n = int(L / step)
+    nx, ny = -(y1 - y0) / L, (x1 - x0) / L
+    for i in range(n):
+        t = (i + GRNG.random()) / n
+        o = off + GRNG.uniform(0, 0.25)
+        tuft(x0 + (x1 - x0) * t + nx * o, y0 + (y1 - y0) * t + ny * o)
+
+for sgn in (-1, 1):
+    edge(sgn * 1.6, 36.0, sgn * 1.6, FOUNT_BACK[1] - 1.6) if sgn > 0 else edge(sgn * 1.6, FOUNT_BACK[1] - 1.6, sgn * 1.6, 36.0)
+    edge(sgn * 1.6, FOUNT_BACK[1] + 1.6, sgn * 1.6, 72.0) if sgn > 0 else edge(sgn * 1.6, 72.0, sgn * 1.6, FOUNT_BACK[1] + 1.6)
+for (xa, xb) in ((-24.0, -1.6), (1.6, 24.0)):
+    edge(xb, FOUNT_BACK[1] - 1.6, xa, FOUNT_BACK[1] - 1.6)
+    edge(xa, FOUNT_BACK[1] + 1.6, xb, FOUNT_BACK[1] + 1.6)
+edge(3.6, -90.0, 3.6, -36.0); edge(-3.6, -36.0, -3.6, -90.0)      # the drive (Arrival)
+edge(-15.0, -36.0, -4.4, -36.0, off=0.7); edge(4.4, -36.0, 15.0, -36.0, off=0.7)   # motor-court hedge bases
+edge(-7.0, 35.8, 7.0, 35.8, off=0.05)                              # foot of the terrace steps
+for k in range(140):                                               # scattered clumps round the fountain
+    a = GRNG.uniform(0, 2 * math.pi); r = GRNG.uniform(4.75, 5.4)
+    tuft(FOUNT_BACK[0] + r * math.cos(a), FOUNT_BACK[1] + r * math.sin(a), 0.8)
+
+# parterre planting: low flowering perennials filling the beds between the box hedges
+FRNG = random.Random(33)
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        xa, xb = sorted((sx * 2.2, sx * 22.0)); ya, yb = sorted((FOUNT_BACK[1] + sy * 2.2, FOUNT_BACK[1] + sy * 15.0))
+        mx, my = (xa + xb) / 2, (ya + yb) / 2
+        for k in range(900):
+            x = FRNG.uniform(xa + 0.8, xb - 0.8); y = FRNG.uniform(ya + 0.8, yb - 0.8)
+            if abs(y - my) < 0.6 and abs(x - mx) < 5.3: continue      # inner hedge cross
+            if abs(x - mx) < 0.6 and abs(y - my) < 4.3: continue
+            if math.hypot(x - mx, y - my) < 1.1: continue             # topiary cone
+            size = FRNG.uniform(0.28, 0.45); yaw = FRNG.uniform(0, math.pi)
+            for j in range(2):
+                card("flower_cards", (x, y, G0 + size * 0.12), size, yaw + j * math.pi / 2, FRNG.uniform(-0.1, 0.1))
+
 # avenue of Italian cypress along both sides of the rear lawn + front court
 def cypress(x, y, h=7.0, r=0.8):
     """Italian cypress: short trunk and a dense spindle of vertical foliage cards."""
@@ -841,8 +1141,8 @@ def make_material(name, spec):
 
 # rounded edges (width m, segments) and which meshes get baked lightmaps
 BEVEL = {"marble_white": (0.012, 2), "marble_dark": (0.01, 2), "plaster": (0.006, 1), "travertine": (0.01, 2),
-         "walnut": (0.008, 2), "teak": (0.006, 1), "hedge": (0.11, 3), "fabric_cream": (0.045, 3),
-         "fabric_grey": (0.006, 1), "fabric_sand": (0.045, 3), "pool_tile": (0.01, 1), "art": (0.005, 1),
+         "walnut": (0.008, 2), "teak": (0.006, 1), "hedge": (0.11, 3), 
+         "fabric_grey": (0.006, 1),  "pool_tile": (0.01, 1), "art": (0.005, 1),
          "metal_black": (0.004, 1)}
 LIGHTMAPPED = {"marble_white", "grass", "hedge", "plaster", "marble_floor", "marble_dark", "travertine", "paving",
                "teak", "fabric_cream", "walnut", "pool_tile", "fabric_grey", "fabric_sand", "art", "grass_far",
@@ -854,8 +1154,13 @@ NO_OCCLUDE = {k for k, v in MATS.items() if v.get("cards") or "alpha" in v or v.
 # further; grass_far is only ever seen from the aerial shots. MAX_RES caps one atlas; larger regions are
 # split into more atlases.
 DENSITY_IN, DENSITY_OUT, DENSITY_FAR = 0.010, 0.025, 0.25
+COARSE = {"grass": 2.0, "hedge": 1.6}      # soft, textured surfaces: their lighting needs fewer texels
 MAX_RES = 4096
-PACK_EFF = 0.62          # share of an atlas that smart project + pack actually fills
+PACK_EFF = 0.55          # share of an atlas that smart project + pack actually fills
+# Total texel budget across all atlases. It bounds both bake time (~0.21 us per texel-sample on a
+# GTX 1660 SUPER, so 80 M texels x 48 samples is about 13 minutes) and download size. When the wanted
+# densities exceed it, every density is scaled back by the same factor.
+TEXEL_BUDGET = float(os.environ.get("LM_BUDGET_M", "80")) * 1e6
 
 def is_indoor(c):
     if abs(c.x) < HX + W and -HY - W < c.y < HY + 0.05 and F1 - 0.05 < c.z < C2 + 0.01:
@@ -902,13 +1207,14 @@ def apply_bevel(ob, w, seg):
     bv.harden_normals = True; bv.use_clamp_overlap = True
     bpy.ops.object.modifier_apply(modifier="bevel")
 
+tlog("geometry generated")
 MATERIALS = {k: make_material(k, v) for k, v in MATS.items() if GEO[k]["f"]}
 objs = {}
 for name, g in GEO.items():
     if g["f"]:
         objs[name] = make_object(name, name, g)
-        if name in BEVEL:
-            apply_bevel(objs[name], *BEVEL[name])
+# (bevels are applied after hidden-face culling: culling the raw boxes is ~10x fewer faces, and a box
+#  whose resting face was removed keeps a crisp, unbevelled foot with no groove under it)
 
 # ---------------------------------------------------------------------------- hidden-face culling
 # Faces nobody can see (box bottoms resting on other geometry, faces buried inside walls, anything facing
@@ -931,7 +1237,11 @@ def scene_bvh():
 RAY_DIRS = [Vector(d).normalized() for d in ((1, .013, .007), (-1, -.011, .009), (.008, 1, .012), (-.012, -1, -.006),
                                               (.009, -.007, 1), (-.006, .011, -1), (1, 1, 1), (-1, 1, -1))]
 
-def inside(bvh, p):
+def inside(bvh, p, n):
+    # the ray along the face normal is the one most likely to escape: try it first
+    loc, nrm, idx, dist = bvh.ray_cast(p, (n + Vector((0.011, 0.007, 0.013))).normalized(), 600.0)
+    if loc is None or nrm.dot(n) <= 0.0:
+        return False
     for d in RAY_DIRS:
         loc, nrm, idx, dist = bvh.ray_cast(p, d, 600.0)
         if loc is None or nrm.dot(d) <= 0.0:
@@ -949,19 +1259,37 @@ def cull_hidden(bvh, ob):
         c = f.calc_center_median()
         vs = f.verts if len(f.verts) <= 4 else [f.verts[i * len(f.verts) // 4] for i in range(4)]
         pts = [c] + [v.co.lerp(c, 0.2) for v in vs]
-        if all(inside(bvh, q + n * 0.003) for q in pts):
+        if DARK and dark_key(ob.name, c, n) in DARK:
+            dead.append(f); continue
+        if all(inside(bvh, q + n * 0.003, n) for q in pts):
             dead.append(f)
     bmesh.ops.delete(bm, geom=dead, context="FACES")
     bm.to_mesh(me); bm.free(); me.update()
     return len(dead)
 
+tlog("objects created")
 bvh = scene_bvh()
+tlog("bvh built")
+# Faces a previous draft bake found completely unlit are sealed inside geometry (no light reaches them,
+# so no camera can either); bake_lighting.py lists them in out/dark_faces.json.
+DARK = set()        # (material, cell x, cell y, cell z, normal axis code) on a 3 cm grid
+def dark_key(mat, c, n):
+    return (mat, round(c[0] / 0.03), round(c[1] / 0.03), round(c[2] / 0.03),
+            round(n[0] * 4), round(n[1] * 4), round(n[2] * 4))
+_dj = os.path.join(OUT, "dark_faces.json")
+if os.path.exists(_dj):
+    for d in json.load(open(_dj)):
+        DARK.add(dark_key(d["material"], d["c"], d["n"]))
+    tlog("known sealed faces:", len(DARK))
 culled = {}
 for name, ob in objs.items():
     if name in NO_OCCLUDE or name in ("crystal",):
         continue
     culled[name] = cull_hidden(bvh, ob)
-print("hidden faces removed:", {k: v for k, v in culled.items() if v}, "total", sum(culled.values()))
+print("hidden faces removed:", {k: v for k, v in culled.items() if v}, "total", sum(culled.values()), flush=True)
+for name, ob in objs.items():
+    if name in BEVEL:
+        apply_bevel(ob, *BEVEL[name])
 
 # ---------------------------------------------------------------------------- lightmap atlases
 def split_object(ob, keep_region):
@@ -984,7 +1312,7 @@ def unwrap_lm(ob, res):
     for o in scene.objects: o.select_set(o is ob)
     bpy.ops.object.mode_set(mode="EDIT"); bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.uv.smart_project(angle_limit=math.radians(60), island_margin=4.0 / res, area_weight=0.0, scale_to_bounds=False)
-    bpy.ops.uv.pack_islands(margin_method="FRACTION", margin=6.0 / res, rotate=True)
+    bpy.ops.uv.pack_islands(margin_method="FRACTION", margin=6.0 / res, rotate=True, shape_method="AABB")
     bpy.ops.object.mode_set(mode="OBJECT")
     me.uv_layers.active = me.uv_layers["UVMap"]
     me.uv_layers["UVMap"].active_render = True
@@ -997,41 +1325,64 @@ def area_split(ob):
 
 def pick_res(texels):
     need = math.sqrt(texels / PACK_EFF)
-    r = 256
-    while r < MAX_RES and r < need * 0.85:
+    r = 128
+    while r < MAX_RES and r < need * 0.75:
         r *= 2
     return r
 
+def plan_atlases(scale):
+    """[(material, region or None, texels)] at the given density scale (1 = target densities)."""
+    plan = []
+    for name in sorted(LIGHTMAPPED):
+        ob = objs.get(name)
+        if ob is None or not ob.data.polygons:
+            continue
+        a = area_split(ob)
+        far = name == "grass_far"
+        k = scale * COARSE.get(name, 1.0)
+        d_in, d_out = (DENSITY_FAR, DENSITY_FAR) if far else (DENSITY_IN * k, DENSITY_OUT * k)
+        demand = a["in"] / d_in ** 2 + a["out"] / d_out ** 2
+        if not far and a["in"] > 1 and a["out"] > 1 and demand / PACK_EFF > MAX_RES ** 2 * 0.25:
+            plan += [(name, "out", a["out"] / d_out ** 2), (name, "in", a["in"] / d_in ** 2)]
+        else:
+            plan.append((name, None, demand))
+    return plan
+
+plan = plan_atlases(1.0)
+res_of = {(n, r): pick_res(t) for n, r, t in plan}
+# Over budget: halve the atlas that has the most texels for what its target density asks for, so the
+# loss of detail is spread evenly instead of collapsing one big surface (the lawn) to mush.
+while sum(v * v for v in res_of.values()) > TEXEL_BUDGET:
+    key = max((k for k in res_of if res_of[k] > 256), key=lambda k: res_of[k] ** 2 / next(t for n, r, t in plan if (n, r) == k))
+    res_of[key] //= 2
 LIGHTMAP = {}          # object name -> atlas resolution
 LM_INFO = {}
-for name in sorted(LIGHTMAPPED):
-    ob = objs.get(name)
-    if ob is None or not ob.data.polygons:
-        continue
-    a = area_split(ob)
-    far = name == "grass_far"
-    d_in, d_out = (DENSITY_FAR, DENSITY_FAR) if far else (DENSITY_IN, DENSITY_OUT)
-    demand = a["in"] / d_in ** 2 + a["out"] / d_out ** 2
-    parts = [(ob, a["in"] / d_in ** 2 + a["out"] / d_out ** 2)]
-    # mixed materials over one atlas: give the interior its own atlas at interior density
-    if not far and a["in"] > 1 and a["out"] > 1 and demand / PACK_EFF > MAX_RES ** 2 * 0.25:
+for name, region, tex in plan:
+    if region == "in":
+        continue                                   # handled together with its "out" half
+    ob = objs[name]
+    if region == "out":
+        tex_in = next(t for n, r, t in plan if n == name and r == "in")
         o_in = split_object(ob, "in"); o_out = split_object(ob, "out")
         bpy.data.objects.remove(ob)
         o_out.name = name; o_out.data.name = name
         o_in.name = name + "_in"; o_in.data.name = name + "_in"
         objs[name] = o_out; objs[name + "_in"] = o_in
-        parts = [(o_out, a["out"] / d_out ** 2), (o_in, a["in"] / d_in ** 2)]
-    for o, tex in parts:
-        res = pick_res(tex)
+        parts = [(o_out, tex), (o_in, tex_in)]
+    else:
+        parts = [(ob, tex)]
+    for o, t in parts:
+        res = res_of[(name, "in" if o.name.endswith("_in") else ("out" if region == "out" else None))]
         unwrap_lm(o, res)
         LIGHTMAP[o.name] = res
-        dens = math.sqrt(sum(p.area for p in o.data.polygons) / (res * res * PACK_EFF))
-        LM_INFO[o.name] = dict(res=res, area_m2=round(sum(p.area for p in o.data.polygons), 1),
-                               cm_per_texel=round(dens * 100, 2), material=name)
+        area = sum(p.area for p in o.data.polygons)
+        LM_INFO[o.name] = dict(res=res, area_m2=round(area, 1),
+                               cm_per_texel=round(math.sqrt(area / (res * res * PACK_EFF)) * 100, 2), material=name)
 for k, v in sorted(LM_INFO.items(), key=lambda kv: -kv[1]["res"]):
     print(f"  lightmap {k:18s} {v['res']:5d}px  {v['area_m2']:8.1f} m2  ~{v['cm_per_texel']:.2f} cm/texel")
 print("lightmap texels total: %.1f M" % (sum(r * r for r in LIGHTMAP.values()) / 1e6))
 stats = {k: len(o.data.polygons) for k, o in objs.items()}
+tlog("lightmap UVs done")
 
 print("faces per material:", stats, "total:", sum(stats.values()))
 
