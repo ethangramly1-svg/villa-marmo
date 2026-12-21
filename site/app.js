@@ -167,11 +167,13 @@ const GLOSS = { marble_floor: [0.1, 1.0], marble_dark: [0.14, 0.8], marble_white
 function restyle(mesh) {
   const old = mesh.material, name = old.name;
   mesh.castShadow = mesh.receiveShadow = false;
-  if (name in lightmaps) {
+  // a material can span several atlases (e.g. marble_white + marble_white_in): maps are keyed by mesh
+  const lmKey = mesh.name in lightmaps ? mesh.name : name;
+  if (lmKey in lightmaps) {
     const m = new THREE.MeshPhysicalMaterial({
       name, map: old.map, normalMap: old.normalMap, normalScale: old.normalScale,
       color: old.color, roughness: old.roughness, metalness: old.metalness,
-      lightMap: lightmaps[name], lightMapIntensity: lm.scale[name] * Math.PI, envMapIntensity: 1 });
+      lightMap: lightmaps[lmKey], lightMapIntensity: lm.scale[lmKey] * Math.PI, envMapIntensity: 1 });
     m.lightMap.channel = 1;
     if (GLOSS[name]) { m.roughness = GLOSS[name][0]; m.clearcoat = GLOSS[name][1]; m.clearcoatRoughness = 0.06; }
     if (name === 'metal_black') m.metalness = 0.6;
