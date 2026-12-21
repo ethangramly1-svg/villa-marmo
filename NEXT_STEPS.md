@@ -44,8 +44,12 @@ Notes for the next session working through `GPU_REALISM_PROMPT.md` on this PC
   marble, so the marbles stay procedural. The far lawn keeps the procedural texture.
 - Sky: rustig_koppie_puresky (clear, sun 28 deg). kloofendal_38d_partly_cloudy was tried first and made
   every view look overcast (its sun is only 1.1x the sky light through haze).
-- Scroll: the camera follows the scroll at one steady visual speed (app.js `follow()`, `SPEED`), so
-  wheel flicks no longer make it race. `tools/scrolltest.mjs` measures it.
+- Scroll: the original scroll-linked camera, just slower: wheel multiplier 0.45, Lenis lerp 0.06,
+  chapters 210 vh, camera glide `CAM_EASE = 3`. (A constant-speed follower was tried and reverted:
+  the camera kept moving after the wheel stopped, which felt disconnected.) `tools/smoothtest.mjs`
+  measures frame-by-frame jitter under wheel notches and a scrollbar drag.
+- Camera: two-point perspective (app.js `aim()`): level camera plus lens shift, so verticals stay
+  vertical; full up to 20 deg of tilt, fading out by 35 deg so aerials keep natural perspective.
 
 ## Not done
 
