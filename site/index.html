@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Villa Marmo</title>
+<meta name="claude:search" content="A scroll-driven 3D tour of Villa Marmo, a concept modern mansion in white marble and glass. Scrolling flies the camera up the cypress drive, through the double-height foyer with its crystal chandelier, the great room and kitchen, up a floating stair onto the balcony, then over the pool terrace and formal hedge gardens. It looks like a luxury real-estate showcase or architectural walkthrough.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Marcellus&family=Manrope:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#f3f1ec,#0f1112);
+  --ink:light-dark(#15181a,#f1efea);
+  --soft:light-dark(#4a5156,#b9bec1);
+  --card:light-dark(rgba(250,249,246,.84),rgba(16,19,21,.8));
+  --line:light-dark(rgba(21,24,26,.12),rgba(241,239,234,.14));
+  --accent:light-dark(#0b7f94,#4cc3d6);
+  --display:"Marcellus",Georgia,serif;
+  --sans:"Manrope",system-ui,-apple-system,Segoe UI,sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 var(--sans);overflow-x:clip}
+canvas#stage{position:fixed;inset:0;width:100vw;height:100vh;display:block;z-index:0}
+a{color:inherit}
+
+/* top bar */
+header{position:fixed;top:0;left:0;right:0;z-index:5;display:flex;align-items:center;gap:24px;
+  padding:14px clamp(16px,3vw,40px);color:#fff;
+  background:linear-gradient(rgba(10,12,14,.45),rgba(10,12,14,0))}
+header b{font:400 22px/1 var(--display);letter-spacing:.02em;white-space:nowrap}
+header nav{margin-left:auto;display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+header nav a{font-size:14px;text-decoration:none;padding:8px 10px;border-radius:999px;opacity:.85}
+header nav a:hover,header nav a.on{opacity:1;background:rgba(255,255,255,.16)}
+header nav a:focus-visible,.rail button:focus-visible,.top:focus-visible{outline:2px solid #fff;outline-offset:2px}
+
+/* chapter rail */
+.rail{position:fixed;right:clamp(10px,2vw,28px);top:50%;transform:translateY(-50%);z-index:5;
+  display:flex;flex-direction:column;gap:2px}
+.rail button{width:44px;height:30px;border:0;background:none;cursor:pointer;display:grid;place-items:center;padding:0}
+.rail button i{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.55);box-shadow:0 0 0 1px rgba(0,0,0,.25);transition:transform .3s,background .3s}
+.rail button.on i{background:#fff;transform:scale(1.6)}
+
+/* chapters */
+main{position:relative;z-index:2}
+section{height:170vh;position:relative}
+section.hero{height:150vh}
+.card{position:sticky;top:max(16vh,90px);width:min(440px,calc(100vw - 96px));margin-left:clamp(16px,6vw,96px);
+  background:var(--card);backdrop-filter:blur(14px) saturate(1.2);-webkit-backdrop-filter:blur(14px) saturate(1.2);
+  border:1px solid var(--line);border-radius:18px;padding:26px 28px 24px;
+  box-shadow:0 20px 60px rgba(0,0,0,.18);opacity:0;transform:translateY(24px);transition:opacity .7s,transform .7s}
+section.right .card{margin-left:auto;margin-right:clamp(70px,8vw,120px)}
+.card.in{opacity:1;transform:none}
+.card small{display:block;color:var(--accent);font-weight:600;font-size:14px;margin-bottom:6px}
+.card h2{font:400 clamp(30px,3.6vw,44px)/1.05 var(--display);margin:0 0 12px}
+.card p{margin:0 0 14px;color:var(--soft)}
+.card dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px;margin:16px 0 0;padding-top:16px;border-top:1px solid var(--line)}
+.card dt{font-size:13px;color:var(--soft)}
+.card dd{margin:0;font:400 24px/1.1 var(--display)}
+
+/* hero */
+.hero .lead{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;justify-content:flex-end;
+  padding:0 clamp(16px,6vw,96px) clamp(48px,10vh,110px);color:#fff;
+  background:linear-gradient(transparent 45%,rgba(8,10,12,.55))}
+.hero h1{font:400 clamp(52px,10vw,132px)/.95 var(--display);margin:0;letter-spacing:.01em;text-shadow:0 4px 40px rgba(0,0,0,.3)}
+.hero p{font-size:clamp(17px,1.6vw,20px);max-width:36em;margin:18px 0 0;opacity:.92}
+.hint{display:inline-flex;align-items:center;gap:10px;margin-top:28px;font-size:14px;opacity:.85}
+.hint i{width:22px;height:34px;border:2px solid #fff;border-radius:12px;position:relative}
+.hint i::after{content:"";position:absolute;left:50%;top:6px;width:4px;height:8px;margin-left:-2px;border-radius:2px;background:#fff;animation:wheel 1.8s infinite}
+@keyframes wheel{0%{opacity:0;transform:translateY(-2px)}30%{opacity:1}100%{opacity:0;transform:translateY(10px)}}
+
+/* finale */
+.finale .card{width:min(560px,calc(100vw - 96px))}
+.finale dl{grid-template-columns:repeat(3,minmax(0,1fr))}
+.top{margin-top:20px;font:600 15px var(--sans);border:0;border-radius:999px;padding:12px 20px;min-height:44px;cursor:pointer;
+  background:var(--ink);color:var(--bg)}
+.note{font-size:13px;color:var(--soft);margin-top:14px}
+footer{position:relative;z-index:2;height:60vh}
+
+/* loader */
+#loader{position:fixed;inset:0;z-index:10;display:grid;place-items:center;background:#f3f1ec;color:#15181a;transition:opacity .9s}
+#loader.done{opacity:0;pointer-events:none}
+#loader div{width:min(360px,80vw);text-align:center}
+#loader b{display:block;font:400 40px/1 var(--display);margin-bottom:22px}
+#loader .bar{height:2px;background:rgba(21,24,26,.12);overflow:hidden;border-radius:2px}
+#loader .bar span{display:block;height:100%;width:0;background:#15181a;transition:width .2s}
+#loader p{font-size:14px;color:#4a5156;margin:12px 0 0}
+
+@media(max-width:820px){
+  header nav{display:none}
+  header{padding-block:12px}
+  section{height:160vh}
+  .card,section.right .card,.finale .card{top:64px;margin:0 auto 0 12px;width:calc(100vw - 64px);padding:16px 18px 14px;border-radius:14px}
+  .card h2{font-size:27px;margin-bottom:8px}
+  .card p{font-size:14.5px;line-height:1.5;margin-bottom:8px}
+  .card dl{margin-top:10px;padding-top:10px;gap:8px 14px}
+  .card dd{font-size:20px}
+  .card dl,.finale dl{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .hero .lead{padding-right:56px}
+  .rail{right:2px}
+}
+@media(prefers-reduced-motion:reduce){.card{transition:none}.hint i::after{animation:none}}
+</style>
+</head>
+<body>
+<div id="loader"><div><b>Villa Marmo</b><div class="bar"><span id="bar"></span></div><p id="status">Preparing the tour</p></div></div>
+<canvas id="stage" aria-label="3D view of Villa Marmo that moves as you scroll"></canvas>
+
+<header>
+  <b>Villa Marmo</b>
+  <nav id="nav"></nav>
+</header>
+<div class="rail" id="rail" aria-label="Tour chapters"></div>
+
+<main id="tour">
+  <section class="hero" data-name="Welcome">
+    <div class="lead">
+      <h1>Villa Marmo</h1>
+      <p>A modern house of white marble and glass, two storeys tall and nearly fifty metres wide, set in walled formal gardens. Scroll to walk through it.</p>
+      <span class="hint"><i></i>Scroll to begin the tour</span>
+    </div>
+  </section>
+
+  <section data-name="Arrival">
+    <div class="card"><small>Arrival</small><h2>An avenue of cypress</h2>
+      <p>The drive runs between marble gate piers and two rows of Italian cypress to a paved motor court, with a tiered marble fountain at its centre.</p>
+      <dl><div><dt>Drive</dt><dd>100 m</dd></div><div><dt>Fountain basin</dt><dd>9 m wide</dd></div></dl>
+    </div>
+  </section>
+
+  <section class="right" data-name="Facade">
+    <div class="card"><small>The facade</small><h2>48 metres of marble and glass</h2>
+      <p>A thin roof slab floats over the house on deep overhangs. Marble fins shade the east glazing, and a Nero Marquina portal frames a walnut pivot door four metres tall.</p>
+      <dl><div><dt>Frontage</dt><dd>48 m</dd></div><div><dt>Pivot door</dt><dd>4.0 m</dd></div></dl>
+    </div>
+  </section>
+
+  <section data-name="Foyer">
+    <div class="card"><small>The grand foyer</small><h2>Nine metres of light</h2>
+      <p>The foyer rises the full height of the house. A four-tier crystal chandelier hangs over a round marble table, and the stair is cantilevered from a wall of book-matched black marble.</p>
+      <dl><div><dt>Ceiling height</dt><dd>9.0 m</dd></div><div><dt>Chandelier drop</dt><dd>4.4 m</dd></div></dl>
+    </div>
+  </section>
+
+  <section class="right" data-name="Living">
+    <div class="card"><small>Great room</small><h2>Fire, crystal and garden views</h2>
+      <p>A seven-metre black marble fireplace wall anchors the sofas. Two crystal ring chandeliers hang above, and the garden wall slides fully open onto the pool terrace.</p>
+      <dl><div><dt>Room</dt><dd>17 × 16 m</dd></div><div><dt>Sliding opening</dt><dd>7 m</dd></div></dl>
+    </div>
+  </section>
+
+  <section data-name="Kitchen">
+    <div class="card"><small>Kitchen and dining</small><h2>A table for ten</h2>
+      <p>The island is a waterfall slab of white marble under three glass globe pendants. The dining table sits beneath a four-metre linear chandelier of crystal rods.</p>
+      <dl><div><dt>Island</dt><dd>5.2 m</dd></div><div><dt>Seats</dt><dd>10</dd></div></dl>
+    </div>
+  </section>
+
+  <section class="right" data-name="Stair">
+    <div class="card"><small>The floating stair</small><h2>Up through the chandelier</h2>
+      <p>Twenty-four marble treads climb past the crystal cascade to a glass-railed bridge, which links the two bedroom wings upstairs.</p>
+      <dl><div><dt>Treads</dt><dd>24</dd></div><div><dt>Bedroom suites</dt><dd>4</dd></div></dl>
+    </div>
+  </section>
+
+  <section data-name="Balcony">
+    <div class="card"><small>The balcony</small><h2>A teak deck over the pool</h2>
+      <p>The balcony runs almost the full width of the house behind frameless glass with a brass cap rail. It has room for loungers, olive trees and dinner for four.</p>
+      <dl><div><dt>Length</dt><dd>34 m</dd></div><div><dt>Depth</dt><dd>4 m</dd></div></dl>
+    </div>
+  </section>
+
+  <section class="right" data-name="Pool">
+    <div class="card"><small>Pool terrace</small><h2>Travertine, water and shade</h2>
+      <p>A 24-metre pool lined in aqua mosaic sits beside a raised marble spa. There is a row of teak loungers, a fire-table lounge to the west and a marble cabana with its own bar.</p>
+      <dl><div><dt>Pool</dt><dd>24 × 8 m</dd></div><div><dt>Spa</dt><dd>4 × 4 m</dd></div></dl>
+    </div>
+  </section>
+
+  <section data-name="Gardens">
+    <div class="card"><small>Formal gardens</small><h2>Clipped green geometry</h2>
+      <p>Four boxwood parterres, each with a topiary cone, frame a second fountain. Cypress avenues run down both sides, and three-metre hedge walls enclose the whole estate.</p>
+      <dl><div><dt>Parterres</dt><dd>4</dd></div><div><dt>Hedge walls</dt><dd>3 m tall</dd></div></dl>
+    </div>
+  </section>
+
+  <section class="right finale" data-name="Estate">
+    <div class="card"><small>The estate</small><h2>Villa Marmo, in full</h2>
+      <dl>
+        <div><dt>Interior</dt><dd>1,400 m²</dd></div>
+        <div><dt>Bedroom suites</dt><dd>4</dd></div>
+        <div><dt>Chandeliers</dt><dd>7</dd></div>
+        <div><dt>Grounds</dt><dd>1 ha</dd></div>
+        <div><dt>Pool</dt><dd>24 m</dd></div>
+        <div><dt>Storeys</dt><dd>2</dd></div>
+      </dl>
+      <p class="note">Concept residence: a 3D design study. The figures describe the model.</p>
+      <button class="top" id="again" type="button">Take the tour again</button>
+    </div>
+  </section>
+</main>
+<footer></footer>
+
+<script type="importmap">
+{"imports":{"three":"./vendor/three/build/three.module.js","three/addons/":"./vendor/three/examples/jsm/"}}
+</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

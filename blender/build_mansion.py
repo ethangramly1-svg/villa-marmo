@@ -1,0 +1,839 @@
+"""
+Procedural build of "Villa Marmo" — a two-storey modern marble mansion with
+interiors, chandeliers, rear balcony, pool terrace, cabana and formal gardens.
+
+Run with Blender's Python module (bpy):
+    python build_mansion.py            -> writes out/mansion.glb, out/mansion.blend, site/scene_meta.json
+
+Coordinates: Blender Z-up, metres. The street is toward -Y, the backyard toward +Y.
+Geometry is accumulated per material and emitted as one mesh per material, which keeps
+the exported GLB light (few draw calls) and lets the website restyle by material name.
+"""
+import bpy, bmesh, math, json, os
+from mathutils import Matrix, Vector
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TEX = os.path.join(HERE, "textures")
+OUT = os.path.join(HERE, "out")
+SITE = os.path.join(os.path.dirname(HERE), "site")
+os.makedirs(OUT, exist_ok=True)
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+
+# ----------------------------------------------------------------------------
+# Materials: name -> (texture or colour, roughness, metallic, uv tile in metres, extras)
+# ----------------------------------------------------------------------------
+MATS = {
+    "marble_white": dict(tex="marble_white.jpg", rough=0.18, tile=3.0),
+    "marble_floor": dict(tex="marble_white.jpg", rough=0.08, tile=2.4),
+    "marble_dark":  dict(tex="marble_dark.jpg", rough=0.12, tile=3.0),
+    "travertine":   dict(tex="travertine.jpg", rough=0.6, tile=1.6),
+    "paving":       dict(tex="paving.jpg", rough=0.7, tile=4.0),
+    "walnut":       dict(tex="walnut.jpg", rough=0.45, tile=1.2),
+    "teak":         dict(tex="teak.jpg", rough=0.6, tile=1.6),
+    "grass":        dict(tex="grass.jpg", rough=0.95, tile=10.0),
+    "hedge":        dict(tex="hedge.jpg", rough=0.9, tile=1.4),
+    "pool_tile":    dict(tex="pool_tile.jpg", rough=0.3, tile=1.2),
+    "plaster":      dict(col=(0.93, 0.92, 0.90), rough=0.85),
+    "glass":        dict(col=(0.75, 0.85, 0.88), rough=0.03, alpha=0.2),
+    "metal_black":  dict(col=(0.03, 0.03, 0.035), rough=0.35, metal=1.0),
+    "gold":         dict(col=(0.95, 0.72, 0.40), rough=0.22, metal=1.0),
+    "crystal":      dict(col=(1.0, 0.93, 0.80), rough=0.05, emit=(1.0, 0.86, 0.62), strength=6.0),
+    "led":          dict(col=(1.0, 0.95, 0.85), rough=0.2, emit=(1.0, 0.9, 0.75), strength=8.0),
+    "fire":         dict(col=(1.0, 0.45, 0.1), rough=0.5, emit=(1.0, 0.42, 0.08), strength=12.0),
+    "fabric_cream": dict(col=(0.86, 0.82, 0.75), rough=0.95),
+    "fabric_grey":  dict(col=(0.42, 0.42, 0.42), rough=0.95),
+    "fabric_sand":  dict(col=(0.72, 0.64, 0.52), rough=0.95),
+    "foliage":      dict(col=(0.10, 0.26, 0.09), rough=0.9),
+    "foliage_olive": dict(col=(0.36, 0.44, 0.27), rough=0.9),
+    "flowers":      dict(col=(0.97, 0.96, 0.94), rough=0.8),
+    "bark":         dict(col=(0.22, 0.16, 0.11), rough=0.9),
+    "water":        dict(col=(0.05, 0.45, 0.6), rough=0.02, alpha=0.75),
+    "art":          dict(col=(0.75, 0.55, 0.35), rough=0.6),
+}
+GEO = {k: dict(v=[], f=[], s=[]) for k in MATS}
+LIGHTS = []   # point lights for the website: {pos, color, intensity, distance}
+
+def add_mesh(mat, verts, faces, smooth=False, M=None):
+    g = GEO[mat]
+    base = len(g["v"])
+    if M is not None:
+        verts = [tuple(M @ Vector(v)) for v in verts]
+    g["v"].extend(verts)
+    for f in faces:
+        g["f"].append(tuple(i + base for i in f))
+        g["s"].append(smooth)
+
+def xform(loc=(0, 0, 0), rz=0.0, rx=0.0, ry=0.0):
+    return (Matrix.Translation(loc) @ Matrix.Rotation(rz, 4, 'Z') @ Matrix.Rotation(ry, 4, 'Y')
+            @ Matrix.Rotation(rx, 4, 'X'))
+
+CUBE_F = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+
+def box(mat, x0, x1, y0, y1, z0, z1):
+    """Axis-aligned box from min/max extents."""
+    x0, x1 = sorted((x0, x1)); y0, y1 = sorted((y0, y1)); z0, z1 = sorted((z0, z1))
+    v = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+         (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    add_mesh(mat, v, CUBE_F)
+
+def obox(mat, size, M):
+    """Box of given size centred at origin, transformed by M."""
+    sx, sy, sz = (s / 2 for s in size)
+    v = [(-sx, -sy, -sz), (sx, -sy, -sz), (sx, sy, -sz), (-sx, sy, -sz),
+         (-sx, -sy, sz), (sx, -sy, sz), (sx, sy, sz), (-sx, sy, sz)]
+    add_mesh(mat, v, CUBE_F, M=M)
+
+def cyl(mat, x, y, z0, z1, r0, r1=None, n=24, smooth=True, caps=True, M=None):
+    r1 = r0 if r1 is None else r1
+    v, f = [], []
+    for i in range(n):
+        a = 2 * math.pi * i / n
+        v.append((x + r0 * math.cos(a), y + r0 * math.sin(a), z0))
+        v.append((x + r1 * math.cos(a), y + r1 * math.sin(a), z1))
+    for i in range(n):
+        j = (i + 1) % n
+        f.append((2 * i, 2 * j, 2 * j + 1, 2 * i + 1))
+    if caps:
+        v.append((x, y, z0)); v.append((x, y, z1))
+        c0, c1 = len(v) - 2, len(v) - 1
+        for i in range(n):
+            j = (i + 1) % n
+            f.append((2 * j, 2 * i, c0))
+            if r1 > 0:
+                f.append((2 * i + 1, 2 * j + 1, c1))
+    add_mesh(mat, v, f, smooth, M)
+
+def sphere(mat, c, r, seg=16, rings=10, sz=1.0, smooth=True):
+    v, f = [], []
+    for j in range(rings + 1):
+        t = math.pi * j / rings
+        for i in range(seg):
+            a = 2 * math.pi * i / seg
+            v.append((c[0] + r * math.sin(t) * math.cos(a), c[1] + r * math.sin(t) * math.sin(a),
+                      c[2] + r * sz * math.cos(t)))
+    for j in range(rings):
+        for i in range(seg):
+            a, b = j * seg + i, j * seg + (i + 1) % seg
+            f.append((a, b, b + seg, a + seg))
+    add_mesh(mat, v, f, smooth)
+
+def torus(mat, c, R, r, seg=48, sides=8):
+    v, f = [], []
+    for i in range(seg):
+        a = 2 * math.pi * i / seg
+        for j in range(sides):
+            b = 2 * math.pi * j / sides
+            rr = R + r * math.cos(b)
+            v.append((c[0] + rr * math.cos(a), c[1] + rr * math.sin(a), c[2] + r * math.sin(b)))
+    for i in range(seg):
+        for j in range(sides):
+            i2, j2 = (i + 1) % seg, (j + 1) % sides
+            f.append((i * sides + j, i2 * sides + j, i2 * sides + j2, i * sides + j2))
+    add_mesh(mat, v, f, True)
+
+def crystal(c, r=0.05, h=0.16):
+    """Elongated octahedron crystal drop."""
+    x, y, z = c
+    v = [(x, y, z + h * 0.35), (x + r, y, z), (x, y + r, z), (x - r, y, z), (x, y - r, z), (x, y, z - h)]
+    f = [(0, 1, 2), (0, 2, 3), (0, 3, 4), (0, 4, 1), (5, 2, 1), (5, 3, 2), (5, 4, 3), (5, 1, 4)]
+    add_mesh("crystal", v, f)
+
+def quad(mat, pts):
+    add_mesh(mat, pts, [(0, 1, 2, 3)])
+
+def rects_minus(x0, x1, y0, y1, holes):
+    """Split rectangle into cells that avoid the hole rectangles."""
+    xs = sorted({x0, x1, *[h[0] for h in holes], *[h[1] for h in holes]})
+    ys = sorted({y0, y1, *[h[2] for h in holes], *[h[3] for h in holes]})
+    xs = [x for x in xs if x0 <= x <= x1]; ys = [y for y in ys if y0 <= y <= y1]
+    out = []
+    for i in range(len(xs) - 1):
+        for j in range(len(ys) - 1):
+            cx, cy = (xs[i] + xs[i + 1]) / 2, (ys[j] + ys[j + 1]) / 2
+            if not any(h[0] < cx < h[1] and h[2] < cy < h[3] for h in holes):
+                out.append((xs[i], xs[i + 1], ys[j], ys[j + 1]))
+    return out
+
+def light(pos, color=(1.0, 0.85, 0.65), intensity=8.0, distance=14.0, name=""):
+    LIGHTS.append(dict(name=name, pos=list(pos), color=list(color), intensity=intensity, distance=distance))
+
+# ----------------------------------------------------------------------------
+# Key levels
+# ----------------------------------------------------------------------------
+G0 = 0.0      # garden ground
+F1 = 0.6      # ground-floor finished level (house sits on a marble plinth)
+C1 = 5.0      # ground-floor ceiling / underside of slab
+F2 = 5.4      # upper floor level
+C2 = 9.6      # upper ceiling
+RF = 10.1     # top of roof slab
+HX = 22.0     # half width of house
+HY = 8.0      # half depth of house
+
+# ----------------------------------------------------------------------------
+# Curtain wall helper: glass panes with slim black mullions and frames
+# ----------------------------------------------------------------------------
+def curtain_x(x0, x1, y, z0, z1, spacing=2.2, openings=(), t=0.06, transom=None):
+    """Glazing in the XZ plane at depth y. openings: list of (xa, xb, ztop)."""
+    n = max(1, round((x1 - x0) / spacing))
+    step = (x1 - x0) / n
+    for i in range(n):
+        a, b = x0 + i * step, x0 + (i + 1) * step
+        segs = [(a, b)]
+        for (oa, ob, ot) in openings:
+            new = []
+            for (sa, sb) in segs:
+                if ob <= sa or oa >= sb:
+                    new.append((sa, sb)); continue
+                if sa < oa: new.append((sa, oa))
+                if ob < sb: new.append((ob, sb))
+                # glass above an opening
+                ia, ib = max(sa, oa), min(sb, ob)
+                if ot < z1 - 0.05:
+                    box("glass", ia, ib, y - 0.012, y + 0.012, ot, z1)
+                    box("metal_black", ia, ib, y - t / 2, y + t / 2, ot - 0.05, ot)
+            segs = new
+        for (sa, sb) in segs:
+            if transom:
+                box("glass", sa, sb, y - 0.012, y + 0.012, z0, transom - 0.03)
+                box("glass", sa, sb, y - 0.012, y + 0.012, transom + 0.03, z1)
+                box("metal_black", sa, sb, y - t / 2, y + t / 2, transom - 0.03, transom + 0.03)
+            else:
+                box("glass", sa, sb, y - 0.012, y + 0.012, z0, z1)
+    for i in range(n + 1):
+        x = x0 + i * step
+        if any(oa + 0.01 < x < ob - 0.01 for (oa, ob, ot) in openings):
+            continue
+        box("metal_black", x - 0.035, x + 0.035, y - t, y + t, z0, z1)
+    box("metal_black", x0, x1, y - t, y + t, z0, z0 + 0.06)
+    box("metal_black", x0, x1, y - t, y + t, z1 - 0.06, z1)
+
+# ----------------------------------------------------------------------------
+# SITE: ground, terraces, paths
+# ----------------------------------------------------------------------------
+POOL = (-14.0, 10.0, 16.0, 24.0)       # x0,x1,y0,y1
+SPA = (12.5, 16.5, 17.5, 21.5)
+FOUNT_BACK = (0.0, 54.0)
+FOUNT_FRONT = (0.0, -24.0)
+
+# lawn everywhere (holes only where something is sunk below ground)
+for r in rects_minus(-160, 160, -140, 180, [POOL]):
+    box("grass", r[0], r[1], r[2], r[3], -0.3, G0)
+
+# marble plinth the house stands on
+box("marble_white", -24.5, 24.5, -10.5, HY + 0.4, G0, F1)
+# front entry steps (motor court -> plinth)
+for i in range(4):
+    zt = F1 - 0.15 * (i + 1) + 0.15
+    box("marble_white", -6.5, 6.5, -10.5 - 0.45 * (i + 1), -10.5 - 0.45 * i, G0, zt - 0.15)
+# interior floor finish
+box("marble_floor", -HX, HX, -HY, HY, F1 - 0.02, F1 + 0.005)
+
+# rear terrace in travertine, level with the house, around the pool and spa
+TER = (-26.0, 26.0, HY + 0.4, 34.0)
+for r in rects_minus(TER[0], TER[1], TER[2], TER[3], [POOL, SPA]):
+    box("travertine", r[0], r[1], r[2], r[3], G0, F1)
+# white marble coping around pool
+c = 0.45
+x0, x1, y0, y1 = POOL
+box("marble_white", x0 - c, x1 + c, y0 - c, y0, F1, F1 + 0.04)
+box("marble_white", x0 - c, x1 + c, y1, y1 + c, F1, F1 + 0.04)
+box("marble_white", x0 - c, x0, y0, y1, F1, F1 + 0.04)
+box("marble_white", x1, x1 + c, y0, y1, F1, F1 + 0.04)
+# pool basin (tiled) and water
+PZ = -1.5
+box("pool_tile", x0, x1, y0, y1, PZ - 0.2, PZ)
+box("pool_tile", x0 - 0.3, x0, y0, y1, PZ, F1)
+box("pool_tile", x1, x1 + 0.3, y0, y1, PZ, F1)
+box("pool_tile", x0, x1, y0 - 0.3, y0, PZ, F1)
+box("pool_tile", x0, x1, y1, y1 + 0.3, PZ, F1)
+# entry steps inside the pool at the west end
+for i in range(4):
+    box("pool_tile", x0, x0 + 1.6 - i * 0.4, y0, y1, PZ, F1 - 0.45 - i * 0.45)
+box("water", x0, x1, y0, y1, F1 - 0.12, F1 - 0.1)
+for k in range(4):   # underwater lights
+    lx = x0 + (x1 - x0) * (k + 0.5) / 4
+    box("led", lx - 0.25, lx + 0.25, y0 + 0.01, y0 + 0.03, -0.55, -0.35)
+    box("led", lx - 0.25, lx + 0.25, y1 - 0.03, y1 - 0.01, -0.55, -0.35)
+    light((lx, (y0 + y1) / 2, -0.2), (0.55, 0.85, 1.0), 6, 10, "pool")
+# raised spa with spillway into the pool side
+sx0, sx1, sy0, sy1 = SPA
+box("pool_tile", sx0, sx1, sy0, sy1, G0, G0 + 0.2)
+box("marble_white", sx0 - 0.35, sx1 + 0.35, sy0 - 0.35, sy0, G0, F1 + 0.5)
+box("marble_white", sx0 - 0.35, sx1 + 0.35, sy1, sy1 + 0.35, G0, F1 + 0.5)
+box("marble_white", sx0 - 0.35, sx0, sy0, sy1, G0, F1 + 0.5)
+box("marble_white", sx1, sx1 + 0.35, sy0, sy1, G0, F1 + 0.5)
+box("water", sx0, sx1, sy0, sy1, F1 + 0.38, F1 + 0.4)
+
+# teak deck for the outdoor lounge (west)
+box("teak", -26, -14.5, 25.5, 33.5, F1, F1 + 0.05)
+# steps from terrace down to lawn (north)
+for i in range(4):
+    box("travertine", -7, 7, 34 + 0.45 * i, 34 + 0.45 * (i + 1), G0, F1 - 0.15 * (i + 1))
+
+# front motor court + driveway
+box("paving", -15, 15, -36, -11.2, G0, G0 + 0.03)
+box("paving", -3.6, 3.6, -140, -36, G0, G0 + 0.03)
+# rear garden gravel paths (cross axis to the fountain)
+box("paving", -1.6, 1.6, 35.8, 72, G0, G0 + 0.02)
+box("paving", -24, 24, FOUNT_BACK[1] - 1.6, FOUNT_BACK[1] + 1.6, G0, G0 + 0.02)
+
+# ----------------------------------------------------------------------------
+# HOUSE SHELL
+# ----------------------------------------------------------------------------
+W = 0.4   # wall thickness
+# side walls (full height, marble)
+box("marble_white", -HX - W, -HX, -HY - W, HY, F1, C2)
+box("marble_white", HX, HX + W, -HY - W, HY, F1, C2)
+# floor slab between storeys (wings + bridge), slab edges clad in marble
+box("plaster", -HX, -5, -HY, HY, C1, F2)
+box("plaster", 5, HX, -HY, HY, C1, F2)
+box("plaster", -5, 5, 4, HY, C1, F2)
+box("marble_floor", -HX, -5, -HY, HY, F2 - 0.005, F2 + 0.005)
+box("marble_floor", 5, HX, -HY, HY, F2 - 0.005, F2 + 0.005)
+box("marble_floor", -5, 5, 4, HY, F2 - 0.005, F2 + 0.005)
+# balcony slab (cantilever, rear)
+BAL = (-17.0, 17.0, HY, 12.0)
+box("marble_white", BAL[0], BAL[1], BAL[2], BAL[3], C1, F2)
+box("teak", BAL[0] + 0.3, BAL[1] - 0.3, HY + 0.05, BAL[3] - 0.3, F2, F2 + 0.03)
+# roof: thin cantilevered slab with deep overhangs
+box("plaster", -24.0, 24.0, -10.0, 10.8, C2, RF)
+box("marble_white", -24.05, 24.05, -10.05, -10.0, C2 - 0.02, RF + 0.02)
+box("marble_white", -24.05, 24.05, 10.8, 10.85, C2 - 0.02, RF + 0.02)
+box("marble_white", -24.05, -24.0, -10.0, 10.8, C2 - 0.02, RF + 0.02)
+box("marble_white", 24.0, 24.05, -10.0, 10.8, C2 - 0.02, RF + 0.02)
+# rooftop parapet planters (subtle detail line)
+box("hedge", -23.6, 23.6, -9.6, -9.0, RF, RF + 0.35)
+# slab fascia (marble band) on front between floors
+box("marble_white", -HX - W, HX + W, -HY - 0.45, -HY - W, C1 - 0.1, F2)
+
+# --- FRONT FACADE (y = -HY) -------------------------------------------------
+FY = -HY - 0.2
+# left wing ground: solid marble x -22..-12, glass -12..-5.2
+box("marble_white", -HX, -12, FY - 0.2, FY + 0.2, F1, C1)
+box("marble_dark", -21.0, -13.0, FY - 0.24, FY - 0.2, 2.2, 3.4)   # inset dark marble band
+curtain_x(-12, -5.2, FY, F1, C1, 2.3)
+# right wing ground: glazing with deep marble fins
+curtain_x(5.2, HX, FY, F1, C1, 2.4)
+for i in range(8):
+    x = 5.2 + (HX - 5.2) * (i + 0.5) / 8
+    box("marble_white", x - 0.13, x + 0.13, FY - 0.9, FY - 0.05, F1, C1)
+# foyer: double-height glass with pivot door opening
+curtain_x(-5.2, 5.2, FY, F1, C2, 2.6, openings=[(-1.4, 1.4, F1 + 4.0)], transom=C1 + 0.2)
+# dark marble portal framing the entry, and canopy
+box("marble_dark", -6.2, -5.2, FY - 1.2, FY + 0.2, F1, C2)
+box("marble_dark", 5.2, 6.2, FY - 1.2, FY + 0.2, F1, C2)
+box("marble_dark", -6.2, 6.2, FY - 1.2, FY + 0.2, C2 - 0.6, C2)
+box("marble_white", -7.5, 7.5, -12.2, FY - 1.2, C1 - 0.3, C1)  # entry canopy
+for x in (-6.0, -3.0, 0.0, 3.0, 6.0):
+    box("led", x - 0.5, x + 0.5, -11.6, -11.3, C1 - 0.31, C1 - 0.3)
+light((0, -11.0, C1 - 0.6), (1.0, 0.85, 0.65), 6, 10, "canopy")
+# pivot door (walnut), standing open
+obox("walnut", (2.6, 0.12, 4.0), xform((0.95, FY + 0.1, F1 + 2.0), rz=math.radians(80)))
+box("gold", 0.6, 0.66, FY - 1.15, FY - 0.35, F1 + 0.9, F1 + 2.6)  # long brass pull
+# upper storey front: marble band, ribbon window, marble top band
+for (a, b) in ((-HX, -5.2), (5.2, HX)):
+    box("marble_white", a, b, FY - 0.2, FY + 0.2, F2, F2 + 0.8)
+    box("marble_white", a, b, FY - 0.2, FY + 0.2, C2 - 0.8, C2)
+    curtain_x(a, b, FY, F2 + 0.8, C2 - 0.8, 2.2)
+# vertical marble fins across the upper ribbon (left wing)
+for i in range(7):
+    x = -HX + 1.5 + i * 2.4
+    box("marble_white", x - 0.12, x + 0.12, FY - 0.7, FY - 0.05, F2, C2)
+
+# --- REAR FACADE (y = +HY): almost entirely glass ---------------------------
+RY = HY - 0.05
+curtain_x(-HX, -5.2, RY, F1, C1, 2.2, openings=[(-15.6, -8.6, C1 - 0.15)])
+curtain_x(5.2, HX, RY, F1, C1, 2.2, openings=[(8.0, 14.6, C1 - 0.15)])
+curtain_x(-5.2, 5.2, RY, F1, C1, 2.6)
+curtain_x(-HX, -5.2, RY, F2, C2, 2.2, openings=[(-12.0, -8.0, C2 - 0.4)])
+curtain_x(5.2, HX, RY, F2, C2, 2.2, openings=[(8.0, 12.0, C2 - 0.4)])
+curtain_x(-5.2, 5.2, RY, F2, C2, 2.6, openings=[(-1.6, 1.6, C2 - 0.6)])
+# slid-open door stacks (glass panels parked behind fixed panes)
+for (a, b) in ((-15.6, -8.6), (8.0, 14.6)):
+    box("glass", a - 2.2, a, RY - 0.18, RY - 0.15, F1, C1 - 0.15)
+    box("glass", b, b + 2.2, RY - 0.18, RY - 0.15, F1, C1 - 0.15)
+# balcony glass balustrade with brass cap rail
+for (x0b, x1b, y0b, y1b) in ((BAL[0], BAL[1], BAL[3] - 0.1, BAL[3] - 0.08),
+                              (BAL[0] + 0.08, BAL[0] + 0.1, BAL[2], BAL[3]),
+                              (BAL[1] - 0.1, BAL[1] - 0.08, BAL[2], BAL[3])):
+    box("glass", x0b, x1b, y0b, y1b, F2, F2 + 1.1)
+box("gold", BAL[0], BAL[1], BAL[3] - 0.13, BAL[3] - 0.05, F2 + 1.1, F2 + 1.14)
+box("gold", BAL[0] + 0.05, BAL[0] + 0.13, BAL[2], BAL[3], F2 + 1.1, F2 + 1.14)
+box("gold", BAL[1] - 0.13, BAL[1] - 0.05, BAL[2], BAL[3], F2 + 1.1, F2 + 1.14)
+for x in range(-16, 17, 4):       # soffit downlights under the balcony
+    box("led", x - 0.12, x + 0.12, 10.8, 11.04, C1 - 0.01, C1)
+
+# ----------------------------------------------------------------------------
+# INTERIOR
+# ----------------------------------------------------------------------------
+# foyer side walls (double height), dark book-matched marble on foyer faces
+box("marble_white", -5.4, -5.0, -HY, 4.0, F1, C2)
+box("marble_white", 5.0, 5.4, -HY, -1.5, F1, C1)
+box("marble_white", 5.0, 5.4, -HY, 4.0, F2, C2)
+box("marble_dark", -5.0, -4.97, -HY, 4.0, F1, C2)
+box("marble_dark", 4.97, 5.0, -HY, -1.5, F1, C1)
+box("marble_dark", 4.97, 5.0, -HY, 4.0, F2, C2)
+# upper rooms: dividing walls at mid-wing
+box("plaster", -13.2, -13.0, -HY, 2.0, F2, C2)
+box("plaster", 13.0, 13.2, -HY, 2.0, F2, C2)
+
+# floating staircase cantilevered off the dark marble wall
+N = 24
+for i in range(N):
+    y0s = -5.6 + i * (9.6 / N)
+    z = F1 + (i + 1) * ((F2 - F1) / N)
+    box("marble_white", -4.97, -3.2, y0s, y0s + 9.6 / N + 0.02, z - 0.09, z)
+# glass balustrade following the stair (sloped panels)
+for i in range(4):
+    ya = -5.6 + i * 2.4; yb = ya + 2.4
+    za = F1 + (ya + 5.6) / 9.6 * (F2 - F1); zb = F1 + (yb + 5.6) / 9.6 * (F2 - F1)
+    quad("glass", [(-3.18, ya, za), (-3.18, yb, zb), (-3.18, yb, zb + 1.0), (-3.18, ya, za + 1.0)])
+    quad("glass", [(-3.17, ya, za + 1.0), (-3.17, yb, zb + 1.0), (-3.17, yb, zb), (-3.17, ya, za)])
+# gold handrail along stair
+L = math.hypot(9.6, F2 - F1); ang = math.atan2(F2 - F1, 9.6)
+obox("gold", (0.05, L, 0.05), xform((-3.18, -0.8, (F1 + F2) / 2 + 1.02), rx=ang))
+# bridge balustrade over the foyer
+box("glass", -3.2, 5.0, 3.98, 4.0, F2, F2 + 1.1)
+box("gold", -3.2, 5.0, 3.96, 4.04, F2 + 1.1, F2 + 1.14)
+box("plaster", -5.0, 5.0, 3.6, 4.0, C1, F2)   # bridge fascia
+
+# foyer: round centre table with white flowers under the grand chandelier
+cyl("marble_dark", 0.0, -2.0, F1, F1 + 0.75, 0.35, 0.55, 32)
+cyl("marble_white", 0.0, -2.0, F1 + 0.75, F1 + 0.82, 1.15, 1.15, 48)
+cyl("gold", 0.0, -2.0, F1 + 0.82, F1 + 1.2, 0.18, 0.3, 24)
+for k in range(14):
+    a = k * 2.399
+    rr = 0.12 + 0.05 * (k % 4)
+    sphere("flowers", (0.42 * math.cos(a) * (k / 14) ** 0.5, -2.0 + 0.42 * math.sin(a) * (k / 14) ** 0.5,
+                       F1 + 1.35 + 0.25 * (1 - k / 14)), rr, 10, 6)
+for k in range(8):
+    a = k * 0.785
+    sphere("foliage", (0.5 * math.cos(a), -2.0 + 0.5 * math.sin(a), F1 + 1.25), 0.14, 8, 5)
+
+# --- CHANDELIERS ------------------------------------------------------------
+def chandelier_grand(cx, cy, top):
+    cyl("gold", cx, cy, top - 2.0, top, 0.03, 0.03, 8)
+    cyl("gold", cx, cy, top - 0.08, top, 0.35, 0.35, 24)
+    tiers = [(1.9, top - 2.0, 44), (1.5, top - 2.6, 36), (1.1, top - 3.2, 28), (0.65, top - 3.8, 18)]
+    for (R, z, n) in tiers:
+        torus("gold", (cx, cy, z), R, 0.03, 64, 6)
+        for k in range(n):
+            a = 2 * math.pi * (k + 0.5 * (n % 2)) / n
+            px, py = cx + R * math.cos(a), cy + R * math.sin(a)
+            for d in range(3):
+                crystal((px, py, z - 0.12 - d * 0.2), 0.045, 0.14)
+        cyl("gold", cx, cy, z - 0.01, z + 0.01, 0.02, 0.02, 6)
+        # spokes
+        for k in range(6):
+            a = k * math.pi / 3
+            obox("gold", (R, 0.02, 0.02), xform((cx + R / 2 * math.cos(a), cy + R / 2 * math.sin(a), z), rz=a))
+    for d in range(10):   # central crystal cascade
+        crystal((cx, cy, top - 2.1 - d * 0.22), 0.09, 0.22)
+    sphere("crystal", (cx, cy, top - 4.4), 0.22, 16, 10)
+    light((cx, cy, top - 2.8), (1.0, 0.85, 0.62), 40, 22, "grand")
+
+def chandelier_ring(cx, cy, top, R=1.1, drop=1.2, n=40):
+    for k in range(3):
+        a = k * 2 * math.pi / 3
+        top_pt = (cx, cy, top)
+        bot = (cx + R * math.cos(a), cy + R * math.sin(a), top - drop)
+        mid = Vector(((top_pt[0] + bot[0]) / 2, (top_pt[1] + bot[1]) / 2, (top_pt[2] + bot[2]) / 2))
+        d = Vector(bot) - Vector(top_pt)
+        Mx = Matrix.Translation(mid) @ d.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+        obox("gold", (0.012, 0.012, d.length), Mx)
+    torus("gold", (cx, cy, top - drop), R, 0.035, 64, 8)
+    torus("led", (cx, cy, top - drop - 0.04), R, 0.02, 64, 6)
+    torus("gold", (cx, cy, top - drop - 0.35), R * 0.6, 0.025, 48, 6)
+    for k in range(n):
+        a = 2 * math.pi * k / n
+        L = 0.5 + 0.35 * (0.5 + 0.5 * math.sin(k * 1.7))
+        for d in range(int(L / 0.16)):
+            crystal((cx + R * math.cos(a), cy + R * math.sin(a), top - drop - 0.12 - d * 0.16), 0.035, 0.12)
+    for k in range(n // 2):
+        a = 2 * math.pi * k / (n // 2)
+        for d in range(3):
+            crystal((cx + 0.6 * R * math.cos(a), cy + 0.6 * R * math.sin(a), top - drop - 0.45 - d * 0.16), 0.03, 0.11)
+    light((cx, cy, top - drop - 0.3), (1.0, 0.86, 0.66), 14, 13, "ring")
+
+def chandelier_linear(cx, cy, top, length=4.2, n=36):
+    for s in (-1, 1):
+        cyl("gold", cx + s * length * 0.35, cy, top - 1.1, top, 0.01, 0.01, 6)
+    box("gold", cx - length / 2, cx + length / 2, cy - 0.12, cy + 0.12, top - 1.16, top - 1.1)
+    box("led", cx - length / 2 + 0.05, cx + length / 2 - 0.05, cy - 0.08, cy + 0.08, top - 1.17, top - 1.16)
+    for k in range(n):
+        x = cx - length / 2 + 0.1 + (length - 0.2) * k / (n - 1)
+        for row in (-0.07, 0.07):
+            L = 0.3 + 0.35 * (0.5 + 0.5 * math.sin(k * 0.9 + row * 40))
+            cyl("crystal", x, cy + row, top - 1.16 - L, top - 1.16, 0.018, 0.018, 6, smooth=False)
+    light((cx - 1.2, cy, top - 1.6), (1.0, 0.86, 0.66), 10, 10, "linear")
+    light((cx + 1.2, cy, top - 1.6), (1.0, 0.86, 0.66), 10, 10, "linear")
+
+def pendant_globe(cx, cy, top, drop=1.6, r=0.28):
+    cyl("gold", cx, cy, top - drop, top, 0.006, 0.006, 6)
+    sphere("crystal", (cx, cy, top - drop - r * 0.8), r, 20, 12)
+    cyl("gold", cx, cy, top - drop - 0.05, top - drop + 0.05, 0.08, 0.05, 12)
+
+chandelier_grand(0.0, -2.0, C2)
+chandelier_ring(-16.5, -0.5, C1, 1.3, 1.1, 44)
+chandelier_ring(-10.0, 0.5, C1, 1.0, 1.0, 36)
+chandelier_linear(13.5, 3.0, C1)
+for x in (15.6, 17.6, 19.6):
+    pendant_globe(x, -3.2, C1, 1.75, 0.24)
+light((17.6, -3.2, C1 - 2.2), (1.0, 0.86, 0.66), 10, 10, "island")
+chandelier_ring(-17.5, 1.0, C2, 0.9, 0.9, 32)
+chandelier_ring(17.5, 1.0, C2, 0.9, 0.9, 32)
+chandelier_ring(0.0, 6.0, C2, 0.7, 0.8, 26)
+
+# --- LIVING ROOM (west wing) -------------------------------------------------
+# fireplace wall in dark marble with a linear fire
+box("marble_dark", -HX, -21.5, -4.5, 4.5, F1, C1)
+box("metal_black", -21.52, -21.48, -2.4, 2.4, F1 + 0.5, F1 + 1.2)
+box("fire", -21.47, -21.45, -2.2, 2.2, F1 + 0.6, F1 + 0.8)
+light((-20.8, 0, F1 + 0.9), (1.0, 0.5, 0.2), 6, 8, "fire")
+box("marble_white", -21.55, -20.9, -2.6, 2.6, F1, F1 + 0.35)    # hearth bench
+# artwork niches flanking fireplace
+box("art", -21.48, -21.45, -4.2, -3.0, F1 + 1.6, F1 + 3.6)
+box("art", -21.48, -21.45, 3.0, 4.2, F1 + 1.6, F1 + 3.6)
+# rug
+box("fabric_grey", -20.2, -10.6, -4.6, 4.6, F1 + 0.005, F1 + 0.025)
+
+def sofa(x0, x1, y0, y1, facing, mat="fabric_cream"):
+    """Low modern sofa; facing in {'+y','-y','+x','-x'} gives the direction a sitter looks."""
+    box("walnut", x0 + 0.05, x1 - 0.05, y0 + 0.05, y1 - 0.05, F1, F1 + 0.12)
+    box(mat, x0, x1, y0, y1, F1 + 0.12, F1 + 0.45)
+    t = 0.22
+    if facing == "+y": box(mat, x0, x1, y0, y0 + t, F1 + 0.45, F1 + 0.85)
+    if facing == "-y": box(mat, x0, x1, y1 - t, y1, F1 + 0.45, F1 + 0.85)
+    if facing == "+x": box(mat, x0, x0 + t, y0, y1, F1 + 0.45, F1 + 0.85)
+    if facing == "-x": box(mat, x1 - t, x1, y0, y1, F1 + 0.45, F1 + 0.85)
+
+def sofa_at(level, *a, **k):
+    global F1
+    keep = F1; F1 = level; sofa(*a, **k); F1 = keep
+
+sofa(-19.2, -12.4, -4.2, -3.2, "+y")
+sofa(-19.2, -12.4, 3.2, 4.2, "-y")
+sofa(-12.0, -11.0, -2.8, 2.8, "-x")
+for (cx, cy) in ((-15.8, 0.0),):
+    box("marble_dark", cx - 1.4, cx + 1.4, cy - 0.7, cy + 0.7, F1 + 0.32, F1 + 0.42)
+    box("walnut", cx - 1.1, cx + 1.1, cy - 0.45, cy + 0.45, F1, F1 + 0.32)
+    sphere("gold", (cx - 0.6, cy, F1 + 0.55), 0.13, 16, 10)
+    cyl("marble_white", cx + 0.5, cy + 0.1, F1 + 0.42, F1 + 0.6, 0.18, 0.18, 24)
+# lounge chairs facing the garden
+for x in (-8.2, -6.8):
+    obox("fabric_sand", (0.9, 0.9, 0.4), xform((x, 5.6, F1 + 0.3)))
+    obox("fabric_sand", (0.9, 0.18, 0.5), xform((x, 5.1, F1 + 0.7)))
+# indoor olive trees in marble planters
+def olive(x, y, z0, h=2.6, s=1.0, mat="foliage_olive", planter=True):
+    if planter:
+        cyl("marble_white", x, y, z0, z0 + 0.7 * s, 0.45 * s, 0.4 * s, 24)
+        z0 += 0.7 * s
+    cyl("bark", x, y, z0, z0 + h * 0.55, 0.06 * s, 0.04 * s, 8)
+    for k in range(7):
+        a = k * 2.4
+        sphere(mat, (x + 0.45 * s * math.cos(a), y + 0.45 * s * math.sin(a), z0 + h * (0.6 + 0.12 * (k % 3))),
+               0.45 * s, 10, 7, 0.75)
+olive(-21.0, -6.8, F1); olive(-6.2, -6.8, F1); olive(21.0, 6.8, F1)
+
+# --- KITCHEN + DINING (east wing) --------------------------------------------
+# full-height walnut cabinetry wall with marble backsplash
+box("walnut", HX - 0.7, HX, -7.6, 6.0, F1, C1 - 0.4)
+box("marble_white", HX - 0.75, HX - 0.7, -6.4, 0.0, F1 + 0.95, F1 + 1.9)
+box("marble_white", HX - 1.35, HX - 0.7, -6.4, 0.0, F1 + 0.88, F1 + 0.95)
+box("walnut", HX - 1.3, HX - 0.7, -6.4, 0.0, F1, F1 + 0.88)
+# waterfall marble island
+box("marble_white", 15.0, 20.2, -3.9, -2.5, F1 + 0.88, F1 + 0.96)
+box("marble_white", 15.0, 15.08, -3.9, -2.5, F1, F1 + 0.88)
+box("marble_white", 20.12, 20.2, -3.9, -2.5, F1, F1 + 0.88)
+box("walnut", 15.1, 20.1, -3.8, -2.9, F1, F1 + 0.88)
+for x in (15.9, 17.1, 18.3, 19.5):   # bar stools
+    cyl("gold", x, -4.3, F1, F1 + 0.65, 0.03, 0.03, 8)
+    cyl("gold", x, -4.3, F1, F1 + 0.02, 0.22, 0.22, 16)
+    cyl("fabric_cream", x, -4.3, F1 + 0.65, F1 + 0.75, 0.22, 0.22, 20)
+# dining table for ten
+box("marble_white", 11.3, 15.7, 2.3, 3.7, F1 + 0.72, F1 + 0.78)
+box("marble_dark", 11.8, 12.4, 2.6, 3.4, F1, F1 + 0.72)
+box("marble_dark", 14.6, 15.2, 2.6, 3.4, F1, F1 + 0.72)
+for i in range(4):
+    x = 11.9 + i * 1.2
+    for (y, s) in ((1.75, -1), (4.25, 1)):
+        box("fabric_cream", x - 0.25, x + 0.25, y - 0.25, y + 0.25, F1 + 0.42, F1 + 0.5)
+        box("fabric_cream", x - 0.25, x + 0.25, y + s * 0.22 - 0.04, y + s * 0.22 + 0.04, F1 + 0.5, F1 + 1.05)
+        for (dx, dy) in ((-0.2, -0.2), (0.2, -0.2), (-0.2, 0.2), (0.2, 0.2)):
+            box("gold", x + dx - 0.015, x + dx + 0.015, y + dy - 0.015, y + dy + 0.015, F1, F1 + 0.42)
+for y in (3.0,):
+    box("fabric_cream", 10.5, 11.0, y - 0.25, y + 0.25, F1 + 0.42, F1 + 0.5)
+    box("fabric_cream", 10.5, 10.58, y - 0.25, y + 0.25, F1 + 0.5, F1 + 1.15)
+    box("fabric_cream", 16.0, 16.5, y - 0.25, y + 0.25, F1 + 0.42, F1 + 0.5)
+    box("fabric_cream", 16.42, 16.5, y - 0.25, y + 0.25, F1 + 0.5, F1 + 1.15)
+# foyer console against the east wall
+box("walnut", 4.4, 4.97, -6.5, -3.5, F1 + 0.7, F1 + 0.85)
+box("gold", 4.5, 4.55, -6.4, -6.35, F1, F1 + 0.7); box("gold", 4.5, 4.55, -3.65, -3.6, F1, F1 + 0.7)
+box("art", 4.95, 4.96, -6.2, -3.8, F1 + 1.4, F1 + 3.2)
+cyl("marble_dark", 4.7, -5.6, F1 + 0.85, F1 + 1.3, 0.12, 0.16, 20)
+
+# --- UPPER FLOOR: bedrooms --------------------------------------------------
+def bed(cx, cy):
+    box("walnut", cx - 1.2, cx + 1.2, cy - 1.15, cy + 1.15, F2, F2 + 0.3)
+    box("fabric_cream", cx - 1.1, cx + 1.1, cy - 1.1, cy + 1.05, F2 + 0.3, F2 + 0.6)
+    box("fabric_sand", cx - 1.12, cx + 1.12, cy - 0.2, cy + 0.6, F2 + 0.6, F2 + 0.64)
+    box("walnut", cx - 1.5, cx + 1.5, cy - 1.35, cy - 1.15, F2, F2 + 1.4)
+    for s in (-1, 1):
+        box("fabric_cream", cx + s * 0.55 - 0.45, cx + s * 0.55 + 0.45, cy - 1.1, cy - 0.85, F2 + 0.6, F2 + 0.95)
+        box("walnut", cx + s * 1.9 - 0.3, cx + s * 1.9 + 0.3, cy - 1.15, cy - 0.65, F2, F2 + 0.5)
+        sphere("crystal", (cx + s * 1.9, cy - 0.9, F2 + 0.65), 0.12, 12, 8)
+    box("fabric_grey", cx - 2.2, cx + 2.2, cy - 0.6, cy + 2.6, F2 + 0.005, F2 + 0.02)
+bed(-17.5, -4.6); bed(17.5, -4.6); bed(-9.0, -4.6); bed(9.0, -4.6)
+for x in (-17.5, 17.5):
+    obox("fabric_sand", (1.0, 0.9, 0.45), xform((x - 1.2, 4.2, F2 + 0.3)))
+    obox("fabric_sand", (1.0, 0.9, 0.45), xform((x + 1.2, 4.2, F2 + 0.3)))
+    cyl("marble_dark", x, 4.2, F2, F2 + 0.45, 0.35, 0.35, 24)
+
+# --- BALCONY furniture --------------------------------------------------------
+def lounger(x, y, z, rz=0.0, recline=True):
+    M = xform((x, y, z), rz)
+    obox("teak", (0.8, 2.0, 0.12), M @ xform((0, 0, 0.28)))
+    for (dx, dy) in ((-0.33, -0.85), (0.33, -0.85), (-0.33, 0.85), (0.33, 0.85)):
+        obox("teak", (0.06, 0.06, 0.28), M @ xform((dx, dy, 0.14)))
+    obox("fabric_cream", (0.74, 1.3, 0.1), M @ xform((0, 0.3, 0.39)))
+    if recline:
+        obox("fabric_cream", (0.74, 0.75, 0.1), M @ xform((0, -0.62, 0.58), rx=math.radians(-40)))
+
+for x in (-14.0, -12.6):
+    lounger(x, 10.0, F2, math.pi)
+cyl("teak", -13.3, 10.0, F2, F2 + 0.5, 0.25, 0.25, 16)
+# balcony dining for four
+cyl("marble_white", 12.0, 10.0, F2 + 0.7, F2 + 0.75, 0.6, 0.6, 32)
+cyl("gold", 12.0, 10.0, F2, F2 + 0.7, 0.05, 0.05, 8)
+for k in range(4):
+    a = k * math.pi / 2 + 0.4
+    obox("fabric_cream", (0.5, 0.5, 0.45), xform((12 + 0.95 * math.cos(a), 10 + 0.95 * math.sin(a), F2 + 0.23), rz=a))
+olive(-16.2, 11.2, F2, 2.0, 0.8); olive(16.2, 11.2, F2, 2.0, 0.8)
+# (no centre olives: they would block the view from the balcony door)
+
+# ----------------------------------------------------------------------------
+# POOL TERRACE
+# ----------------------------------------------------------------------------
+for i, x in enumerate((-12.0, -9.6, -7.2, -3.0, -0.6, 1.8)):
+    lounger(x, 13.0, F1, 0.0)
+for x in (-4.8, 4.0):                      # market umbrellas
+    cyl("metal_black", x, 13.4, F1, F1 + 2.6, 0.03, 0.03, 8)
+    cyl("fabric_cream", x, 13.4, F1 + 2.2, F1 + 2.75, 1.6, 0.05, 16, smooth=False, caps=False)
+    cyl("fabric_cream", x, 13.4, F1 + 2.75, F1 + 2.2, 0.05, 1.6, 16, smooth=False, caps=False)
+    cyl("marble_dark", x, 13.4, F1, F1 + 0.12, 0.35, 0.35, 16)
+# side tables
+for x in (-10.8, -1.8):
+    cyl("marble_white", x, 13.2, F1, F1 + 0.45, 0.22, 0.22, 16)
+
+# outdoor lounge with fire table on teak deck
+cyl("marble_dark", -20.3, 29.5, F1 + 0.05, F1 + 0.45, 1.1, 1.1, 40)
+box("fire", -20.9, -19.7, 29.35, 29.65, F1 + 0.45, F1 + 0.55)
+light((-20.3, 29.5, F1 + 1.0), (1.0, 0.5, 0.2), 6, 8, "firepit")
+F1_save = F1
+sofa_at(F1 + 0.05, -23.5, -17.1, 26.2, 27.2, "+y", mat="fabric_sand")
+sofa_at(F1 + 0.05, -23.5, -17.1, 31.8, 32.8, "-y", mat="fabric_sand")
+sofa_at(F1 + 0.05, -25.4, -24.4, 27.4, 31.6, "+x", mat="fabric_sand")
+
+# cabana / pool house (east)
+CX0, CX1, CY0, CY1 = 15.0, 25.0, 26.0, 33.0
+box("marble_white", CX0, CX1, CY1 - 0.4, CY1, F1, F1 + 3.6)
+box("marble_white", CX0, CX0 + 0.4, CY0 + 1.5, CY1, F1, F1 + 3.6)
+box("marble_white", CX1 - 0.4, CX1, CY0 + 1.5, CY1, F1, F1 + 3.6)
+box("marble_white", CX0 - 0.8, CX1 + 0.8, CY0 - 0.6, CY1 + 0.4, F1 + 3.6, F1 + 4.0)
+box("marble_dark", CX0 + 0.4, CX1 - 0.4, CY1 - 0.42, CY1 - 0.4, F1, F1 + 3.6)
+# bar counter + stools inside cabana
+box("marble_white", CX0 + 1.0, CX0 + 6.0, CY1 - 1.6, CY1 - 0.9, F1 + 1.0, F1 + 1.08)
+box("walnut", CX0 + 1.05, CX0 + 5.95, CY1 - 1.55, CY1 - 0.95, F1, F1 + 1.0)
+for x in (CX0 + 1.8, CX0 + 3.4, CX0 + 5.0):
+    pendant_globe(x, CY1 - 1.25, F1 + 3.6, 1.0, 0.18)
+light((CX0 + 3.4, CY1 - 1.5, F1 + 2.2), (1.0, 0.85, 0.62), 8, 9, "cabana")
+# daybed
+box("teak", CX0 + 6.6, CX1 - 0.8, CY0 + 2.0, CY1 - 0.9, F1, F1 + 0.35)
+box("fabric_cream", CX0 + 6.7, CX1 - 0.9, CY0 + 2.1, CY1 - 1.0, F1 + 0.35, F1 + 0.6)
+
+# low hedges framing the terrace edge (gap at the steps)
+for (a, b) in ((-26, -7.4), (7.4, 26)):
+    box("hedge", a, b, 33.2, 34.0, F1, F1 + 0.9)
+for x in (-26.0, 25.2):
+    box("hedge", x, x + 0.8, 10.0, 33.2, F1, F1 + 0.9)
+# topiary spheres in planters along the pool
+for x in (-16.5, 12.5):
+    for y in (12.5, 27.5):
+        cyl("marble_white", x, y, F1, F1 + 0.6, 0.5, 0.42, 24)
+        sphere("hedge", (x, y, F1 + 1.2), 0.65, 16, 10)
+
+# ----------------------------------------------------------------------------
+# GARDENS
+# ----------------------------------------------------------------------------
+def fountain(cx, cy, R=4.0):
+    cyl("marble_white", cx, cy, G0, G0 + 0.6, R + 0.35, R + 0.35, 64)
+    cyl("water", cx, cy, G0, G0 + 0.52, R, R, 64, caps=True)
+    cyl("marble_white", cx, cy, G0, G0 + 1.6, 0.45, 0.3, 24)
+    cyl("marble_white", cx, cy, G0 + 1.6, G0 + 1.8, 1.6, 1.4, 40)
+    cyl("water", cx, cy, G0 + 1.8, G0 + 1.78, 1.35, 1.35, 40)
+    cyl("marble_white", cx, cy, G0 + 1.8, G0 + 2.8, 0.22, 0.16, 20)
+    cyl("marble_white", cx, cy, G0 + 2.8, G0 + 2.95, 0.8, 0.7, 32)
+    sphere("marble_white", (cx, cy, G0 + 3.2), 0.25, 16, 10)
+
+fountain(*FOUNT_BACK, 4.2)
+fountain(*FOUNT_FRONT, 4.5)
+# formal boxwood parterre around the back fountain
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        xa, xb = sorted((sx * 2.2, sx * 22.0))
+        ya, yb = sorted((FOUNT_BACK[1] + sy * 2.2, FOUNT_BACK[1] + sy * 15.0))
+        box("hedge", xa, xb, ya, ya + 0.5, G0, G0 + 0.75)
+        box("hedge", xa, xb, yb - 0.5, yb, G0, G0 + 0.75)
+        box("hedge", xa, xa + 0.5, ya, yb, G0, G0 + 0.75)
+        box("hedge", xb - 0.5, xb, ya, yb, G0, G0 + 0.75)
+        # inner knot: concentric smaller frame + topiary cone
+        mx, my = (xa + xb) / 2, (ya + yb) / 2
+        box("hedge", mx - 5, mx + 5, my - 0.25, my + 0.25, G0, G0 + 0.6)
+        box("hedge", mx - 0.25, mx + 0.25, my - 4, my + 4, G0, G0 + 0.6)
+        cyl("hedge", mx, my, G0, G0 + 2.4, 0.7, 0.0, 16)
+# tall perimeter hedge walls enclosing the estate
+HW = 44.0
+box("hedge", -HW - 1.2, -HW, -42.0, 74.0, G0, G0 + 3.0)
+box("hedge", HW, HW + 1.2, -42.0, 74.0, G0, G0 + 3.0)
+box("hedge", -HW, HW, 72.8, 74.0, G0, G0 + 3.0)
+box("hedge", -HW, -5.0, -42.0, -40.8, G0, G0 + 3.0)
+box("hedge", 5.0, HW, -42.0, -40.8, G0, G0 + 3.0)
+# gate piers in marble at the driveway
+for x in (-5.4, 4.6):
+    box("marble_white", x, x + 0.8, -42.2, -40.6, G0, G0 + 3.6)
+    sphere("gold", (x + 0.4, -41.4, G0 + 3.9), 0.25, 16, 10)
+# avenue of Italian cypress along both sides of the rear lawn + front court
+def cypress(x, y, h=7.0, r=0.8):
+    cyl("bark", x, y, G0, G0 + 0.6, 0.12, 0.1, 8)
+    cyl("foliage", x, y, G0 + 0.4, G0 + h * 0.75, r, r * 0.9, 12)
+    cyl("foliage", x, y, G0 + h * 0.75, G0 + h, r * 0.9, 0.0, 12)
+for y in range(38, 71, 6):
+    cypress(-30.0, y); cypress(30.0, y)
+for y in (-38, -32, -26, -20, -14):
+    cypress(-18.5, y, 6.5); cypress(18.5, y, 6.5)
+cypress(-7.6, -11.6, 6.0, 0.6); cypress(7.6, -11.6, 6.0, 0.6)
+# low hedges lining the motor court
+box("hedge", -15.0, -4.4, -36.6, -36.0, G0, G0 + 0.8)
+box("hedge", 4.4, 15.0, -36.6, -36.0, G0, G0 + 0.8)
+box("hedge", -15.6, -15.0, -36.6, -11.0, G0, G0 + 0.8)
+box("hedge", 15.0, 15.6, -36.6, -11.0, G0, G0 + 0.8)
+# front lawn planting beds with olive trees
+for x in (-20.0, 20.0):
+    olive(x, -16.0, G0, 4.0, 1.4, planter=False)
+olive(-24.5, 20.0, G0, 4.5, 1.6, planter=False)
+olive(26.5, 37.5, G0, 5.0, 1.8, planter=False)
+olive(-27.5, 38.5, G0, 5.0, 1.8, planter=False)
+# driveway bollard lights
+for y in range(-130, -40, 10):
+    for x in (-4.4, 4.4):
+        cyl("metal_black", x, y, G0, G0 + 0.8, 0.09, 0.09, 12)
+        cyl("led", x, y, G0 + 0.6, G0 + 0.75, 0.095, 0.095, 12)
+# garden lamp posts around the parterre
+for (x, y) in ((-3.5, 37.5), (3.5, 37.5), (-3.5, 70.0), (3.5, 70.0)):
+    cyl("metal_black", x, y, G0, G0 + 2.8, 0.05, 0.05, 8)
+    sphere("crystal", (x, y, G0 + 2.95), 0.18, 12, 8)
+
+# woodland belt outside the hedges for a sense of place
+import random
+random.seed(11)
+for k in range(150):
+    a = random.uniform(0, 2 * math.pi)
+    rr = random.uniform(62, 110)
+    x, y = rr * math.cos(a), 16 + rr * 1.05 * math.sin(a)
+    if abs(x) < 26 and y < -40:
+        continue
+    h = random.uniform(8, 15); s = random.uniform(2.6, 4.5)
+    cyl("bark", x, y, G0, G0 + h * 0.45, 0.25, 0.18, 6, smooth=False)
+    m = "foliage" if k % 3 else "foliage_olive"
+    sphere(m, (x, y, G0 + h * 0.65), s, 8, 6, 1.15, smooth=True)
+    sphere(m, (x + s * 0.5, y + s * 0.3, G0 + h * 0.5), s * 0.7, 8, 5, 1.0, smooth=True)
+
+# ----------------------------------------------------------------------------
+# Emit meshes (one object per material) with world-projected UVs
+# ----------------------------------------------------------------------------
+def make_material(name, spec):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    b = nt.nodes["Principled BSDF"]
+    b.inputs["Roughness"].default_value = spec.get("rough", 0.5)
+    b.inputs["Metallic"].default_value = spec.get("metal", 0.0)
+    if "tex" in spec:
+        img = bpy.data.images.load(os.path.join(TEX, spec["tex"]))
+        t = nt.nodes.new("ShaderNodeTexImage"); t.image = img
+        nt.links.new(t.outputs["Color"], b.inputs["Base Color"])
+    else:
+        b.inputs["Base Color"].default_value = (*spec["col"], 1)
+    if "emit" in spec:
+        b.inputs["Emission Color"].default_value = (*spec["emit"], 1)
+        b.inputs["Emission Strength"].default_value = spec.get("strength", 5.0)
+    if "alpha" in spec:
+        b.inputs["Alpha"].default_value = spec["alpha"]
+        try:
+            m.surface_render_method = "BLENDED"
+        except Exception:
+            pass
+    return m
+
+stats = {}
+for name, g in GEO.items():
+    if not g["f"]:
+        continue
+    spec = MATS[name]
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(g["v"], [], g["f"])
+    me.update()
+    me.polygons.foreach_set("use_smooth", g["s"])
+    tile = spec.get("tile", 2.0)
+    uv = me.uv_layers.new(name="UVMap")
+    for p in me.polygons:
+        n = p.normal
+        ax = max(range(3), key=lambda i: abs(n[i]))
+        for li in p.loop_indices:
+            co = me.vertices[me.loops[li].vertex_index].co
+            if ax == 2:   u, v = co.x, co.y
+            elif ax == 1: u, v = co.x, co.z
+            else:         u, v = co.y, co.z
+            uv.data[li].uv = (u / tile, v / tile)
+    ob = bpy.data.objects.new(name, me)
+    scene.collection.objects.link(ob)
+    ob.data.materials.append(make_material(name, spec))
+    stats[name] = len(g["f"])
+
+print("faces per material:", stats, "total:", sum(stats.values()))
+
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "mansion.blend"))
+bpy.ops.export_scene.gltf(
+    filepath=os.path.join(OUT, "mansion.glb"),
+    export_format="GLB",
+    export_image_format="JPEG",
+    export_jpeg_quality=85,
+    export_yup=True,
+    export_apply=True,
+    export_draco_mesh_compression_enable=False,
+)
+
+def glb_to_embedded_gltf(src, dst):
+    """Rewrite a GLB as a single JSON glTF whose one buffer is a base64 data URI.
+    Some static hosts do not serve .glb; a .json file loads the same way in three.js."""
+    import struct, base64
+    data = open(src, "rb").read()
+    magic, version, length = struct.unpack_from("<4sII", data, 0)
+    assert magic == b"glTF"
+    off, doc, binc = 12, None, b""
+    while off < length:
+        clen, ctype = struct.unpack_from("<I4s", data, off)
+        chunk = data[off + 8: off + 8 + clen]
+        if ctype == b"JSON": doc = json.loads(chunk)
+        elif ctype == b"BIN\x00": binc = chunk
+        off += 8 + clen
+    doc["buffers"][0]["uri"] = "data:application/octet-stream;base64," + base64.b64encode(binc).decode()
+    with open(dst, "w") as fh:
+        json.dump(doc, fh, separators=(",", ":"))
+
+glb_to_embedded_gltf(os.path.join(OUT, "mansion.glb"), os.path.join(SITE, "mansion.json"))
+with open(os.path.join(SITE, "scene_meta.json"), "w") as fh:
+    json.dump({"lights": LIGHTS, "units": "metres, Blender Z-up (convert to three: x, z, -y)"}, fh, indent=1)
+print("lights:", len(LIGHTS))
