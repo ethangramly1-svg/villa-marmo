@@ -28,7 +28,7 @@ os.makedirs(CACHE, exist_ok=True)
 os.makedirs(os.path.join(SITE, "lm"), exist_ok=True)
 
 DRAFT = QUALITY == "draft"
-SAMPLES = 8 if DRAFT else 40
+SAMPLES = int(os.environ.get("SAMPLES", 16 if DRAFT else 256))
 RES_DIV = 4 if DRAFT else 1
 SUN_DIR = Vector((-0.42, -0.72, 0.52)).normalized()     # must match site/app.js
 SUN_TO_SKY = 4.0       # clear-day ratio of direct-sun to sky light on a horizontal surface
@@ -36,21 +36,55 @@ SUN_TO_SKY = 4.0       # clear-day ratio of direct-sun to sky light on a horizon
 def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
+# ---------------------------------------------------------------- render device
+# DEVICE=CPU | GPU (best available) | OPTIX | CUDA | HIP | ONEAPI | METAL. Default: best GPU, else CPU.
+GPU_ORDER = ["OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"]
+
+def setup_device(want):
+    """Point Cycles at the requested device, enabling every GPU of that backend. Returns (kind, names)."""
+    want = (want or "GPU").upper()
+    if want == "CPU":
+        return "CPU", ["CPU"]
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    for kind in (GPU_ORDER if want == "GPU" else [want]):
+        try:
+            prefs.compute_device_type = kind
+        except TypeError:
+            continue                      # backend not compiled into this build (e.g. METAL off macOS)
+        prefs.refresh_devices()
+        gpus = [d for d in prefs.devices if d.type == kind]
+        if not gpus:
+            continue
+        for d in prefs.devices:
+            d.use = d.type == kind        # every GPU of this backend, and no CPU threads mixed in
+        return kind, [d.name for d in gpus]
+    if want != "GPU":
+        raise SystemExit(f"DEVICE={want} requested but no such Cycles device was found")
+    return "CPU", ["CPU"]
+
 bpy.ops.wm.open_mainfile(filepath=os.path.join(OUT, "mansion.blend"))
 sc = bpy.context.scene
 sc.render.engine = "CYCLES"
-sc.cycles.device = "CPU"
+DEV_KIND, DEV_NAMES = setup_device(os.environ.get("DEVICE"))
+sc.cycles.device = "CPU" if DEV_KIND == "CPU" else "GPU"
+log("Cycles device:", DEV_KIND, ", ".join(DEV_NAMES))
 sc.cycles.samples = SAMPLES
 sc.cycles.use_denoising = False
-sc.cycles.max_bounces = 6
-sc.cycles.diffuse_bounces = 4
+BOUNCES = 4 if DRAFT else 8
+sc.cycles.max_bounces = BOUNCES
+sc.cycles.diffuse_bounces = BOUNCES
 sc.cycles.glossy_bounces = 2
 sc.cycles.transparent_max_bounces = 16
 meta = json.load(open(os.path.join(SITE, "scene_meta.json")))
-LIGHTMAP = {"marble_white": 4096, "grass": 4096, "hedge": 2048, "plaster": 2048, "marble_floor": 2048,
-            "marble_dark": 2048, "travertine": 2048, "paving": 2048, "teak": 2048, "fabric_cream": 1024,
-            "walnut": 1024, "pool_tile": 1024, "fabric_grey": 512, "fabric_sand": 1024, "art": 256,
-            "grass_far": 1024, "metal_black": 1024}
+# atlases (object name -> resolution) come from build_mansion.py, which sizes them by texel density
+_lmj = os.path.join(OUT, "lightmaps.json")
+if os.path.exists(_lmj):
+    LIGHTMAP = {k: v["res"] for k, v in json.load(open(_lmj)).items()}
+else:   # model built before lightmaps.json existed
+    LIGHTMAP = {"marble_white": 4096, "grass": 4096, "hedge": 2048, "plaster": 2048, "marble_floor": 2048,
+                "marble_dark": 2048, "travertine": 2048, "paving": 2048, "teak": 2048, "fabric_cream": 1024,
+                "walnut": 1024, "pool_tile": 1024, "fabric_grey": 512, "fabric_sand": 1024, "art": 256,
+                "grass_far": 1024, "metal_black": 1024}
 VERTEX = ["leaves_broad", "leaves_olive", "leaves_cypress", "bark", "flowers", "foliage", "gold"]
 
 # ---------------------------------------------------------------- sky
@@ -98,18 +132,25 @@ def equirect_dirs(w, h):
     lo, la = np.meshgrid(lon, lat)
     return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], -1)
 
-# find the sun_rotation that puts the sun at SUN_DIR's azimuth (convention-proof)
+# find the sun_rotation that puts the sun at SUN_DIR's azimuth (convention-proof). The probe uses a
+# large, bright sun disc so the brightest pixel is the sun itself, not the glow along the horizon.
+def find_sun():
+    keep = sky.sun_size, sky.sun_intensity
+    sky.sun_size = math.radians(4.0); sky.sun_intensity = 50.0
+    pw, ph = 1024, 512
+    img = render_sky(pw, ph, True).sum(-1)
+    sky.sun_size, sky.sun_intensity = keep
+    dirs = equirect_dirs(pw, ph)
+    m = img >= img.max() * 0.9                   # centroid of the disc core
+    v = (dirs[m] * img[m][:, None]).sum(0)
+    return Vector(v).normalized()
+
 want_az = math.atan2(SUN_DIR.y, SUN_DIR.x)
 sky.sun_rotation = 0.0
-probe = render_sky(256, 128, True)
-d = equirect_dirs(256, 128)
-idx = np.unravel_index(np.argmax(probe.sum(-1)), probe.shape[:2])
-got_az = math.atan2(d[idx][1], d[idx][0])
-sky.sun_rotation = (got_az - want_az)   # azimuth decreases as sun_rotation increases
-probe = render_sky(256, 128, True)
-idx = np.unravel_index(np.argmax(probe.sum(-1)), probe.shape[:2])
-chk = d[idx]
-log("sun check: wanted", tuple(round(v, 2) for v in SUN_DIR), "got", tuple(round(float(v), 2) for v in chk))
+got = find_sun()
+sky.sun_rotation = math.atan2(got.y, got.x) - want_az    # azimuth decreases as sun_rotation increases
+SKY_SUN = find_sun()
+log("sun check: wanted", tuple(round(v, 3) for v in SUN_DIR), "sky sun at", tuple(round(v, 3) for v in SKY_SUN))
 
 # full sky panorama for the website + horizontal sky irradiance
 SW, SH = (1024, 512) if DRAFT else (4096, 2048)
@@ -153,6 +194,16 @@ for name, k in (("crystal", 3.0), ("led", 3.0), ("fire", 6.0)):
 
 # ---------------------------------------------------------------- denoise
 def oidn_denoise(arr):
+    """GPU denoise with bpy's bundled OIDN 2 (oidn_gpu.py); the pip oidn package (CPU) is the fallback."""
+    try:
+        sys.path.insert(0, HERE)
+        import oidn_gpu
+        out = oidn_gpu.denoise_lightmap(arr)
+        if not getattr(oidn_denoise, "said", False):
+            log("OIDN device:", oidn_gpu.device()[1], "filter:", oidn_gpu.filter_name()); oidn_denoise.said = True
+        return out
+    except Exception as e:
+        log("GPU OIDN unavailable, using CPU oidn:", e)
     try:
         import oidn
     except Exception as e:
@@ -182,14 +233,48 @@ def select_only(ob):
     for o in sc.objects: o.select_set(False)
     ob.select_set(True); bpy.context.view_layer.objects.active = ob
 
+import hashlib
+
+def mesh_hash(ob):
+    """Hash of an object's world-space geometry and lightmap UVs, so a changed mesh never reuses a stale map."""
+    me = ob.data
+    h = hashlib.sha1()
+    co = np.zeros(len(me.vertices) * 3, np.float32); me.vertices.foreach_get("co", co)
+    h.update(co.tobytes()); h.update(np.array(ob.matrix_world, np.float32).tobytes())
+    lv = np.zeros(len(me.loops), np.int32); me.loops.foreach_get("vertex_index", lv); h.update(lv.tobytes())
+    if "LM" in me.uv_layers:
+        uv = np.zeros(len(me.loops) * 2, np.float32); me.uv_layers["LM"].data.foreach_get("uv", uv); h.update(uv.tobytes())
+    return h.hexdigest()[:16]
+
+# Every object's lighting depends on the whole scene (shadows, bounce), so the key also carries a hash
+# of all geometry, the lights and the bake settings. A cache hit therefore only happens when resuming
+# an interrupted run of exactly the same scene. BAKE_CACHE=0 ignores the cache.
+USE_CACHE = os.environ.get("BAKE_CACHE", "1") != "0"
+_sh = hashlib.sha1()
+for o in sorted(sc.objects, key=lambda o: o.name):
+    if o.type == "MESH":
+        _sh.update(o.name.encode()); _sh.update(mesh_hash(o).encode())
+    elif o.type == "LIGHT":
+        _sh.update(repr((o.name, tuple(o.location), tuple(o.rotation_euler), o.data.energy, tuple(o.data.color))).encode())
+_sh.update(repr((SAMPLES, sc.cycles.max_bounces, sc.cycles.diffuse_bounces, SUN_DIR[:], SUN_TO_SKY, LIGHTMAP)).encode())
+SCENE_HASH = _sh.hexdigest()[:12]
+log("scene hash", SCENE_HASH)
+
+def cache_file(name, tag):
+    return os.path.join(CACHE, f"{name}_{tag}_{mesh_hash(bpy.data.objects[name])}_{SCENE_HASH}.npy")
+
 lm_raw = {}
+T_BAKE = time.time()
+ONLY = set(filter(None, os.environ.get("ONLY", "").split(",")))   # bake just these (benchmarks)
 for name, res in LIGHTMAP.items():
+    if ONLY and name not in ONLY:
+        continue
     ob = bpy.data.objects.get(name)
     if ob is None or "LM" not in ob.data.uv_layers:
         continue
     res = max(128, res // RES_DIV)
-    cf = os.path.join(CACHE, f"{QUALITY}_{name}_{res}.npy")
-    if os.path.exists(cf):
+    cf = cache_file(name, res)
+    if USE_CACHE and os.path.exists(cf):
         lm_raw[name] = np.load(cf); log("cached", name); continue
     t0 = time.time()
     img = bpy.data.images.new(f"lm_{name}", res, res, float_buffer=True)
@@ -211,15 +296,17 @@ for name, res in LIGHTMAP.items():
 
 vtx_raw = {}
 for name in VERTEX:
+    if ONLY and name not in ONLY:
+        continue
     ob = bpy.data.objects.get(name)
     if ob is None:
         continue
-    cf = os.path.join(CACHE, f"{QUALITY}_{name}_vtx.npy")
+    cf = cache_file(name, "vtx")
     me = ob.data
     for a in list(me.color_attributes): me.color_attributes.remove(a)
     attr = me.color_attributes.new("Col", "FLOAT_COLOR", "POINT")
     me.color_attributes.active_color = attr
-    if os.path.exists(cf):
+    if USE_CACHE and os.path.exists(cf):
         vtx_raw[name] = np.load(cf); log("cached", name); continue
     t0 = time.time()
     select_only(ob)
@@ -243,6 +330,10 @@ for name in VERTEX:
     v = v.reshape(-1, 4)[:, :3]
     np.save(cf, v); vtx_raw[name] = v
     log(f"baked {name} vertex lighting ({len(v)} verts) in {time.time() - t0:.0f}s")
+
+log(f"BAKE TIME {time.time() - T_BAKE:.1f}s on {DEV_KIND}")
+if os.environ.get("BENCH"):
+    sys.exit(0)
 
 # ---------------------------------------------------------------- normalise + encode
 # Exposure: sunlit pale travertine reads as bright stone (linear ~1.5 before tone mapping).

@@ -3,3 +3,4 @@ blender/out/bake_cache/
 blender/out/mansion_packed.glb
 __pycache__/
 .DS_Store
+.venv/
