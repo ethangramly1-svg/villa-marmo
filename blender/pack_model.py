@@ -23,7 +23,10 @@ packed = os.path.join(OUT, "mansion_packed.glb")
 import shutil
 # GLTFPACK can point at a native gltfpack build with BasisU (the npm build has none); then the model's
 # textures and the lightmaps are written as KTX2, which stays compressed in GPU memory too.
-GLTFPACK = os.environ.get("GLTFPACK") or shutil.which("gltfpack") or "gltfpack"
+# A native build dropped in tools/bin/ is found automatically.
+_local = os.path.join(os.path.dirname(HERE), "tools", "bin", "gltfpack.exe" if os.name == "nt" else "gltfpack")
+GLTFPACK = (os.environ.get("GLTFPACK") or (_local if os.path.exists(_local) else None)
+            or shutil.which("gltfpack") or "gltfpack")
 
 def has_basisu():
     """True if this gltfpack can write KTX2: try it on a one-triangle glTF with a 4x4 texture."""
@@ -49,10 +52,19 @@ def has_basisu():
 def gltfpack(*args):
     subprocess.run([GLTFPACK, *args], check=True)
 
+def KTX2_NODE_AVAILABLE():
+    return (os.environ.get("KTX2", "1") != "0"
+            and os.path.isdir(os.path.join(os.path.dirname(HERE), "tools", "node_modules", "ktx2-encoder")))
+
 KTX2 = has_basisu() and os.environ.get("KTX2", "1") != "0"
-print("texture format:", "KTX2 (gltfpack BasisU)" if KTX2 else ("model WebP/JPEG, lightmaps KTX2 via tools/ktx2.mjs" if os.environ.get("KTX2", "1") != "0" and os.path.isdir(os.path.join(os.path.dirname(HERE), "tools", "node_modules", "ktx2-encoder")) else "WebP/JPEG (no BasisU encoder)"))
+# The model's own textures stay JPEG/PNG unless MODEL_KTX2=1: in side-by-side shots ETC1S softened the
+# paving joints and marble veins (UASTC fixed less than it cost: the download went past 20 MB), and
+# these textures are a small share of GPU memory next to the lightmaps, which always go KTX2.
+MODEL_KTX2 = KTX2 and os.environ.get("MODEL_KTX2", "0") == "1"
+print("texture format: model", "KTX2" if MODEL_KTX2 else "JPEG/PNG", "| lightmaps",
+      "KTX2 (gltfpack)" if KTX2 else "KTX2 (tools/ktx2.mjs) where it can" if KTX2_NODE_AVAILABLE() else "WebP")
 gltfpack("-i", src, "-o", packed, "-cc", "-kv", "-km", "-kn", "-vpf", "-vtf", "-vn", "10",
-         *(["-tc", "-tq", "8"] if KTX2 else []))
+         *(["-tc", "-tq", "10", "-tu", "normal"] if MODEL_KTX2 else []))
 
 data = open(packed, "rb").read()
 magic, version, length = struct.unpack_from("<4sII", data, 0)
@@ -70,8 +82,20 @@ for b in doc["buffers"]:
     if "uri" not in b and not b.get("extensions", {}).get("EXT_meshopt_compression", {}).get("fallback"):
         b["uri"] = "data:application/octet-stream;base64," + base64.b64encode(binc).decode()
         break
-with open(os.path.join(SITE, "mansion.json"), "w") as fh:
-    json.dump(doc, fh, separators=(",", ":"))
+def write_retry(path, text):
+    """Write via a temp file and swap it in, retrying: Windows briefly locks files a server just read."""
+    import time
+    tmp = path + ".tmp"
+    for i in range(10):
+        try:
+            with open(tmp, "w") as fh:
+                fh.write(text)
+            os.replace(tmp, path)
+            return
+        except OSError:
+            if i == 9: raise
+            time.sleep(1 + i)
+write_retry(os.path.join(SITE, "mansion.json"), json.dumps(doc, separators=(",", ":")))
 
 # Sky for the website: lift it to a bright daytime look and fill the black below-horizon half with
 # ground colour, so glass and water reflect landscape instead of a void.
@@ -106,6 +130,9 @@ NODE = shutil.which("node") or r"C:\Program Files\nodejs\node.exe"
 KTX2_NODE = (os.environ.get("KTX2", "1") != "0" and os.path.exists(NODE)
              and os.path.isdir(os.path.join(TOOLS, "node_modules", "ktx2-encoder")))
 KTX2_MAX = 12 * 1024 * 1024
+# LM_UASTC=paving,... encodes those lightmaps as UASTC (larger). Tried for the paving joints: no visible
+# gain, since their slight softening in the distance comes from the mip filter, not the compression.
+LM_UASTC = set(filter(None, os.environ.get("LM_UASTC", "").split(",")))
 
 def encode_lightmaps_node(meta, names, source, lmdir, small):
     from PIL import Image
@@ -180,29 +207,32 @@ def pack_lightmaps():
         tmp = os.path.join(OUT, "lm_ktx"); os.makedirs(tmp, exist_ok=True)
         for n in names:
             Image.open(source(n)).convert("RGB").save(os.path.join(tmp, n + ".png"))
-        buf = st.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0) + st.pack("<6f", 0, 0, 1, 0, 0, 1)
-        k = len(names)
-        doc = {"asset": {"version": "2.0"},
-               "buffers": [{"byteLength": len(buf), "uri": "data:application/octet-stream;base64," + base64.b64encode(buf).decode()}],
-               "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 24}],
-               "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
-                             {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"}],
-               "images": [{"uri": n + ".png"} for n in names], "textures": [{"source": i} for i in range(k)],
-               "materials": [{"name": n, "pbrMetallicRoughness": {"baseColorTexture": {"index": i}}} for i, n in enumerate(names)],
-               "meshes": [{"name": n, "primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "material": i}]} for i, n in enumerate(names)],
-               "nodes": [{"mesh": i, "name": n, "translation": [i * 2, 0, 0]} for i, n in enumerate(names)],
-               "scenes": [{"nodes": list(range(k))}], "scene": 0}
-        json.dump(doc, open(os.path.join(tmp, "in.gltf"), "w"))
-        for out_dir, extra in ((lmdir, []), (small, ["-tl", "2048"])):
-            gltfpack("-i", os.path.join(tmp, "in.gltf"), "-o", os.path.join(tmp, "out.glb"), "-tc", "-tq", "9", "-km", "-kn", "-ke", *extra)
-            data = open(os.path.join(tmp, "out.glb"), "rb").read()
-            jl = st.unpack_from("<I", data, 12)[0]
-            d = json.loads(data[20:20 + jl]); bin_ = data[20 + jl + 8:]
-            for m in d["materials"]:
-                tex = d["textures"][m["pbrMetallicRoughness"]["baseColorTexture"]["index"]]
-                img = d["images"][tex.get("extensions", {}).get("KHR_texture_basisu", {}).get("source", tex.get("source"))]
-                bv = d["bufferViews"][img["bufferView"]]
-                open(os.path.join(out_dir, m["name"] + ".ktx2"), "wb").write(bin_[bv.get("byteOffset", 0): bv.get("byteOffset", 0) + bv["byteLength"]])
+        uastc = [n for n in names if n in LM_UASTC]
+        for group, enc in (([n for n in names if n not in LM_UASTC], ["-tq", "9"]), (uastc, ["-tu", "-tq", "9"])):
+            if not group: continue
+            buf = st.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0) + st.pack("<6f", 0, 0, 1, 0, 0, 1)
+            k = len(group)
+            doc = {"asset": {"version": "2.0"},
+                   "buffers": [{"byteLength": len(buf), "uri": "data:application/octet-stream;base64," + base64.b64encode(buf).decode()}],
+                   "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 24}],
+                   "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+                                 {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"}],
+                   "images": [{"uri": n + ".png"} for n in group], "textures": [{"source": i} for i in range(k)],
+                   "materials": [{"name": n, "pbrMetallicRoughness": {"baseColorTexture": {"index": i}}} for i, n in enumerate(group)],
+                   "meshes": [{"name": n, "primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "material": i}]} for i, n in enumerate(group)],
+                   "nodes": [{"mesh": i, "name": n, "translation": [i * 2, 0, 0]} for i, n in enumerate(group)],
+                   "scenes": [{"nodes": list(range(k))}], "scene": 0}
+            json.dump(doc, open(os.path.join(tmp, "in.gltf"), "w"))
+            for out_dir, extra in ((lmdir, []), (small, ["-tl", "2048"])):
+                gltfpack("-i", os.path.join(tmp, "in.gltf"), "-o", os.path.join(tmp, "out.glb"), "-tc", *enc, "-km", "-kn", "-ke", *extra)
+                data = open(os.path.join(tmp, "out.glb"), "rb").read()
+                jl = st.unpack_from("<I", data, 12)[0]
+                d = json.loads(data[20:20 + jl]); bin_ = data[20 + jl + 8:]
+                for m in d["materials"]:
+                    tex = d["textures"][m["pbrMetallicRoughness"]["baseColorTexture"]["index"]]
+                    img = d["images"][tex.get("extensions", {}).get("KHR_texture_basisu", {}).get("source", tex.get("source"))]
+                    bv = d["bufferViews"][img["bufferView"]]
+                    open(os.path.join(out_dir, m["name"] + ".ktx2"), "wb").write(bin_[bv.get("byteOffset", 0): bv.get("byteOffset", 0) + bv["byteLength"]])
         for n in names:
             w = os.path.join(lmdir, n + ".webp")
             if os.path.exists(w): os.remove(w)

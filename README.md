@@ -49,11 +49,11 @@ python blender/pack_model.py
   cache (keyed on geometry, lightmap UVs and the whole scene).
 - **Checks:** after each bake: sun direction, black texels inside lightmap islands, inside-out shells and
   parallel surfaces under 1 cm. A failing draft stops before the final (`CHECKS=warn` only reports).
-- **KTX2:** lightmaps are ETC1S KTX2, encoded by `tools/ktx2.mjs` (npm `ktx2-encoder`, WASM, about
-  30 s on 15 workers). That encoder stops at 12 Mpix, so the three 4096 px desktop maps stay WebP;
-  `lm/lm.json` names each map's file. Phones get the all-KTX2 2048 px set in `site/lm/m/`. With a
-  native gltfpack that has BasisU (`GLTFPACK=path`), the model's own textures go KTX2 as well.
-  `KTX2=0` falls back to WebP everywhere.
+- **KTX2:** every lightmap ships as ETC1S KTX2 (stays compressed in GPU memory). `pack_model.py` uses
+  a native gltfpack with BasisU when it finds one (`tools/bin/gltfpack.exe`, not in git, or `GLTFPACK`),
+  else `tools/ktx2.mjs` (npm WASM encoder; can't do 4096 px maps, those stay WebP). The model's own
+  textures stay JPEG/PNG: ETC1S visibly softened paving joints and marble veins, and UASTC pushed the
+  download past 20 MB (`MODEL_KTX2=1` to try again). `KTX2=0` falls back to WebP everywhere.
 
 ## Run the site locally
 

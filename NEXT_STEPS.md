@@ -37,11 +37,10 @@ Notes for the next session working through `GPU_REALISM_PROMPT.md` on this PC
 
 ## Not done
 
-1. **KTX2 (partly done).** Lightmaps are KTX2 now (21 of 24 on desktop, all on phones) via the WASM
-   encoder in `tools/`; GPU memory for them dropped about 8x and fps rose from ~126 to 155-165 at 1440p.
-   Still WebP/JPEG: the three 4096 px desktop lightmaps (over the WASM encoder's 12 Mpix limit) and the
-   model's own textures (the npm gltfpack has no BasisU). A native `gltfpack.exe` from
-   https://github.com/zeux/meshoptimizer/releases with `GLTFPACK` set to its path covers both.
+1. **KTX2 (done for lightmaps).** All 24 lightmaps are KTX2 on desktop and phone via the native
+   gltfpack in `tools/bin/` (place `gltfpack.exe` from the meshoptimizer releases there on a new PC).
+   The model's own textures stay JPEG/PNG by choice (see README). Far paving joints are a touch softer
+   than with WebP because the encoder's mip filter averages in linear light; UASTC didn't change it.
 2. **The separate AO detail layer** isn't baked yet. The plan: bake `type="AO"` at the LM UVs with
    distance 0.3 m and pack it in the lightmap's alpha.
 3. **The black-texel check** still reports hidden parts of partly covered faces (floor under walls, a
