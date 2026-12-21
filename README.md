@@ -30,10 +30,27 @@ scroll-linked camera, adaptive resolution), `vendor/three` (Three.js r186, MIT) 
 pip install bpy numpy pillow oidn      # bpy needs Python 3.13
 npm install -g gltfpack
 python blender/make_textures.py
-python blender/build_mansion.py
-QUALITY=final python blender/bake_lighting.py   # about an hour on 4 CPU cores; QUALITY=draft for a quick look
+python blender/build_mansion.py                  # ~10 s: geometry, hidden-face culling, lightmap UVs
+QUALITY=draft python blender/bake_lighting.py   # ~40 s on a GPU, then automatic checks
+python blender/build_mansion.py                  # removes faces the draft found sealed (never lit)
+QUALITY=final python blender/bake_lighting.py   # ~15 min on a GTX 1660 SUPER (48 samples, 8 bounces)
 python blender/pack_model.py
 ```
+
+- **GPU:** `DEVICE` picks the Cycles device: `GPU` (default: the best of OPTIX, CUDA, HIP, ONEAPI or METAL,
+  with every GPU of that backend enabled), `CPU`, or a backend name. Lightmaps are denoised on the GPU
+  with the OIDN 2 bundled in bpy (`blender/oidn_gpu.py`); the pip `oidn` package is the CPU fallback.
+  On Windows `import oidn` works with or without importing bpy first. If it fails over `libtbb` on
+  Linux, import `bpy` first so its bundled TBB is loaded.
+- **Speed:** bake time is about texels × samples (≈0.21 µs per texel-sample on a GTX 1660 SUPER).
+  `build_mansion.py` sizes atlases from texel densities within `LM_BUDGET_M` (default 80 M texels);
+  `SAMPLES` overrides the sample count; `ONLY=a,b` re-bakes chosen atlases; `BAKE_CACHE=0` ignores the
+  cache (keyed on geometry, lightmap UVs and the whole scene).
+- **Checks:** after each bake: sun direction, black texels inside lightmap islands, inside-out shells and
+  parallel surfaces under 1 cm. A failing draft stops before the final (`CHECKS=warn` only reports).
+- **KTX2:** `pack_model.py` writes KTX2 textures and lightmaps when its gltfpack has BasisU (set
+  `GLTFPACK` to a native build; the npm build has none), otherwise WebP. Phones always get 2048 px
+  lightmaps from `site/lm/m/`.
 
 ## Run the site locally
 
