@@ -261,8 +261,18 @@ _sh.update(repr((SAMPLES, sc.cycles.max_bounces, sc.cycles.diffuse_bounces, SUN_
 SCENE_HASH = _sh.hexdigest()[:12]
 log("scene hash", SCENE_HASH)
 
+# REUSE=1: accept a cached map whose own geometry and UVs match even if the rest of the scene changed
+# (e.g. after moving a few grass tufts). Fast, but other objects' shadows on it are not updated.
+REUSE = os.environ.get("REUSE") == "1"
+
 def cache_file(name, tag):
-    return os.path.join(CACHE, f"{name}_{tag}_{mesh_hash(bpy.data.objects[name])}_{SCENE_HASH}.npy")
+    f = os.path.join(CACHE, f"{name}_{tag}_{mesh_hash(bpy.data.objects[name])}_{SCENE_HASH}.npy")
+    if REUSE and not os.path.exists(f):
+        import glob
+        old = sorted(glob.glob(f[:-len(SCENE_HASH) - 4] + "*.npy"), key=os.path.getmtime)
+        if old:
+            return old[-1]
+    return f
 
 lm_raw = {}
 T_BAKE = time.time()
@@ -456,6 +466,19 @@ def srgb(x):
     return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(np.clip(x, 0, None), 1 / 2.4) - 0.055)
 
 from PIL import Image
+
+def save_retry(img, path, **kw):
+    """Write via a temp file and swap it in, retrying: on Windows a scanner or indexer can hold the
+    old file open for a moment, which makes a direct overwrite fail with EINVAL/EACCES."""
+    ext = os.path.splitext(path)[1]
+    tmp = path + ".tmp" + ext
+    for k in range(20):
+        try:
+            img.save(tmp, **kw); os.replace(tmp, path); return
+        except OSError:
+            time.sleep(0.25 * (k + 1))
+    raise OSError(f"could not write {path}")
+
 rng = np.random.default_rng(0)
 scales = {}
 for name, a in lm_raw.items():
@@ -463,7 +486,7 @@ for name, a in lm_raw.items():
     lmax = max(1.0, float(np.percentile(e, 99.9)))
     v = srgb(np.clip(e / lmax, 0, 1)) * 255 + rng.uniform(-0.5, 0.5, e.shape)   # dither kills banding
     im8 = Image.fromarray(np.clip(v + 0.5, 0, 255).astype(np.uint8))
-    im8.save(os.path.join(SITE, "lm", f"{name}.webp"), quality=90, method=6)
+    save_retry(im8, os.path.join(SITE, "lm", f"{name}.webp"), quality=90, method=6)
     os.makedirs(os.path.join(OUT, "lm_png"), exist_ok=True)       # lossless copy for KTX2 packing
     im8.save(os.path.join(OUT, "lm_png", f"{name}.png"))
     scales[name] = round(lmax, 4)

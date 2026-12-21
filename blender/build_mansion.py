@@ -1022,14 +1022,15 @@ def edge(x0, y0, x1, y1, step=0.32, off=0.12):
         o = off + GRNG.uniform(0, 0.25)
         tuft(x0 + (x1 - x0) * t + nx * o, y0 + (y1 - y0) * t + ny * o)
 
+# edge() puts tufts on the left of the direction of travel, so each edge runs with the lawn on its left
 for sgn in (-1, 1):
-    edge(sgn * 1.6, 36.0, sgn * 1.6, FOUNT_BACK[1] - 1.6) if sgn > 0 else edge(sgn * 1.6, FOUNT_BACK[1] - 1.6, sgn * 1.6, 36.0)
-    edge(sgn * 1.6, FOUNT_BACK[1] + 1.6, sgn * 1.6, 72.0) if sgn > 0 else edge(sgn * 1.6, 72.0, sgn * 1.6, FOUNT_BACK[1] + 1.6)
+    edge(sgn * 1.6, FOUNT_BACK[1] - 1.6, sgn * 1.6, 36.0) if sgn > 0 else edge(sgn * 1.6, 36.0, sgn * 1.6, FOUNT_BACK[1] - 1.6)
+    edge(sgn * 1.6, 72.0, sgn * 1.6, FOUNT_BACK[1] + 1.6) if sgn > 0 else edge(sgn * 1.6, FOUNT_BACK[1] + 1.6, sgn * 1.6, 72.0)
 for (xa, xb) in ((-24.0, -1.6), (1.6, 24.0)):
     edge(xb, FOUNT_BACK[1] - 1.6, xa, FOUNT_BACK[1] - 1.6)
     edge(xa, FOUNT_BACK[1] + 1.6, xb, FOUNT_BACK[1] + 1.6)
-edge(3.6, -90.0, 3.6, -36.0); edge(-3.6, -36.0, -3.6, -90.0)      # the drive (Arrival)
-edge(-15.0, -36.0, -4.4, -36.0, off=0.7); edge(4.4, -36.0, 15.0, -36.0, off=0.7)   # motor-court hedge bases
+edge(3.6, -36.0, 3.6, -90.0); edge(-3.6, -90.0, -3.6, -36.0)      # the drive (Arrival)
+edge(-4.4, -36.6, -15.0, -36.6); edge(15.0, -36.6, 4.4, -36.6)    # outer foot of the motor-court hedges
 edge(-7.0, 35.8, 7.0, 35.8, off=0.05)                              # foot of the terrace steps
 for k in range(140):                                               # scattered clumps round the fountain
     a = GRNG.uniform(0, 2 * math.pi); r = GRNG.uniform(4.75, 5.4)
