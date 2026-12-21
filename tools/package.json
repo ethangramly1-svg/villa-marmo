@@ -3,5 +3,8 @@
   "private": true,
   "type": "module",
   "description": "Verification tools: chapter screenshots and fps in a real GPU browser",
-  "devDependencies": { "puppeteer-core": "^24.0.0" }
+  "devDependencies": {
+    "ktx2-encoder": "^0.6.0",
+    "puppeteer-core": "^24.0.0"
+  }
 }

@@ -165,7 +165,10 @@ const lmInfo = await fetch('./lm/lm.json').then(r => { if (!r.ok) throw new Erro
 const lmFmt = lmInfo.format || 'webp';
 const lmDir = smallMaps && lmInfo.small ? './lm/' + lmInfo.small : './lm/';
 const lmNames = Object.keys(lmInfo.scale);
-const wanted = ['./mansion.json', './sky.jpg', ...lmNames.map(n => `${lmDir}${n}.${lmFmt}`)];
+// lm.json may name each map's file (a set can mix KTX2 and WebP); otherwise <name>.<format>
+const lmFiles = (smallMaps && lmInfo.small ? lmInfo.small_files : lmInfo.files) || {};
+const lmUrl = n => lmDir + (lmFiles[n] || `${n}.${lmFmt}`);
+const wanted = ['./mansion.json', './sky.jpg', ...lmNames.map(lmUrl)];
 const total = wanted.reduce((a, u) => a + (manifest[u.slice(2)] || 0), 0);
 let got = 0;
 async function load(url) {
@@ -206,7 +209,7 @@ const lm = lmInfo;
 const [modelBlob, skyTex, ...lmTex] = await Promise.all([
   load('./mansion.json'),
   texture('./sky.jpg', true),
-  ...lmNames.map(n => texture(`${lmDir}${n}.${lmFmt}`)),
+  ...lmNames.map(n => texture(lmUrl(n))),
 ]);
 const lightmaps = Object.fromEntries(lmNames.map((n, i) => [n, lmTex[i]]));
 status.textContent = 'Placing the marble';

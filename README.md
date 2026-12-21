@@ -29,6 +29,7 @@ scroll-linked camera, adaptive resolution), `vendor/three` (Three.js r186, MIT) 
 ```bash
 pip install bpy numpy pillow oidn      # bpy needs Python 3.13
 npm install -g gltfpack
+(cd tools && npm install)                         # KTX2 encoder (WASM) and the screenshot tool
 python blender/make_textures.py
 python blender/build_mansion.py                  # ~10 s: geometry, hidden-face culling, lightmap UVs
 QUALITY=draft python blender/bake_lighting.py   # ~40 s on a GPU, then automatic checks
@@ -48,9 +49,11 @@ python blender/pack_model.py
   cache (keyed on geometry, lightmap UVs and the whole scene).
 - **Checks:** after each bake: sun direction, black texels inside lightmap islands, inside-out shells and
   parallel surfaces under 1 cm. A failing draft stops before the final (`CHECKS=warn` only reports).
-- **KTX2:** `pack_model.py` writes KTX2 textures and lightmaps when its gltfpack has BasisU (set
-  `GLTFPACK` to a native build; the npm build has none), otherwise WebP. Phones always get 2048 px
-  lightmaps from `site/lm/m/`.
+- **KTX2:** lightmaps are ETC1S KTX2, encoded by `tools/ktx2.mjs` (npm `ktx2-encoder`, WASM, about
+  30 s on 15 workers). That encoder stops at 12 Mpix, so the three 4096 px desktop maps stay WebP;
+  `lm/lm.json` names each map's file. Phones get the all-KTX2 2048 px set in `site/lm/m/`. With a
+  native gltfpack that has BasisU (`GLTFPACK=path`), the model's own textures go KTX2 as well.
+  `KTX2=0` falls back to WebP everywhere.
 
 ## Run the site locally
 

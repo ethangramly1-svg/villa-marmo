@@ -50,7 +50,7 @@ def gltfpack(*args):
     subprocess.run([GLTFPACK, *args], check=True)
 
 KTX2 = has_basisu() and os.environ.get("KTX2", "1") != "0"
-print("texture format:", "KTX2 (BasisU)" if KTX2 else "WebP/JPEG (this gltfpack has no BasisU)")
+print("texture format:", "KTX2 (gltfpack BasisU)" if KTX2 else ("model WebP/JPEG, lightmaps KTX2 via tools/ktx2.mjs" if os.environ.get("KTX2", "1") != "0" and os.path.isdir(os.path.join(os.path.dirname(HERE), "tools", "node_modules", "ktx2-encoder")) else "WebP/JPEG (no BasisU encoder)"))
 gltfpack("-i", src, "-o", packed, "-cc", "-kv", "-km", "-kn", "-vpf", "-vtf", "-vn", "10",
          *(["-tc", "-tq", "8"] if KTX2 else []))
 
@@ -97,6 +97,66 @@ def finish_sky():
 if os.path.exists(os.path.join(OUT, "sky_raw.jpg")):
     finish_sky()
 
+# KTX2 lightmaps without a native gltfpack: tools/ktx2.mjs runs the Basis Universal encoder as WASM
+# (npm ktx2-encoder, installed by `npm install` in tools/). That build cannot encode images over
+# 12 Mpix, so 4096 px maps stay WebP on desktop; every map up to 2048 px, and the whole phone set, is
+# ETC1S KTX2, which stays compressed in GPU memory (about 1/8 of RGBA8).
+TOOLS = os.path.join(os.path.dirname(HERE), "tools")
+NODE = shutil.which("node") or r"C:\Program Files\nodejs\node.exe"
+KTX2_NODE = (os.environ.get("KTX2", "1") != "0" and os.path.exists(NODE)
+             and os.path.isdir(os.path.join(TOOLS, "node_modules", "ktx2-encoder")))
+KTX2_MAX = 12 * 1024 * 1024
+
+def encode_lightmaps_node(meta, names, source, lmdir, small):
+    from PIL import Image
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    tmp = os.path.join(OUT, "lm_ktx"); os.makedirs(tmp, exist_ok=True)
+    t0 = time.time()
+    jobs, files, small_files, copies = [], {}, {}, []
+    def job(name, im, out):
+        raw = os.path.join(tmp, name + f"_{im.width}.raw")
+        open(raw, "wb").write(im.convert("RGBA").tobytes())
+        jobs.append({"in": raw, "out": out, "w": im.width, "h": im.height, "quality": 255})
+    for n in names:
+        im = Image.open(source(n)).convert("RGB")
+        full_ktx = im.width * im.height <= KTX2_MAX
+        if full_ktx:
+            job(n, im, os.path.join(lmdir, n + ".ktx2")); files[n] = n + ".ktx2"
+        else:
+            im.save(os.path.join(lmdir, n + ".webp"), quality=90, method=6); files[n] = n + ".webp"
+        if im.width > 2048:
+            job(n, im.resize((2048, 2048 * im.height // im.width), Image.LANCZOS), os.path.join(small, n + ".ktx2"))
+        else:
+            copies.append(n)                           # same pixels: reuse the desktop file
+        small_files[n] = n + ".ktx2"
+    jobs.sort(key=lambda j: -j["w"] * j["h"])           # biggest first so the workers finish together
+    jf = os.path.join(tmp, "jobs.json"); json.dump(jobs, open(jf, "w"))
+    workers = max(1, min(len(jobs), (os.cpu_count() or 4) - 1))
+    def run(i):
+        r = subprocess.run([NODE, os.path.join(TOOLS, "ktx2.mjs"), jf, str(i), str(workers)],
+                           cwd=TOOLS, capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError(r.stderr[-800:])
+        return [l for l in r.stdout.splitlines() if l.endswith(" s") and "KB" in l]
+    with ThreadPoolExecutor(workers) as ex:
+        for lines in ex.map(run, range(workers)):
+            for l in lines: print("  ktx2", l)
+    for n in copies:
+        shutil.copyfile(os.path.join(lmdir, n + ".ktx2"), os.path.join(small, n + ".ktx2"))
+    for n in names:                                      # drop the other format's leftovers
+        if files[n].endswith(".ktx2") and os.path.exists(os.path.join(lmdir, n + ".webp")):
+            os.remove(os.path.join(lmdir, n + ".webp"))
+        if files[n].endswith(".webp") and os.path.exists(os.path.join(lmdir, n + ".ktx2")):
+            os.remove(os.path.join(lmdir, n + ".ktx2"))
+    for j in jobs:
+        os.remove(j["in"])
+    meta["format"] = "ktx2"
+    meta["files"], meta["small_files"] = files, small_files
+    print(f"lightmaps: {sum(f.endswith('.ktx2') for f in files.values())} KTX2 + "
+          f"{sum(f.endswith('.webp') for f in files.values())} WebP (over the encoder's 12 Mpix limit), "
+          f"phone set all KTX2, {time.time() - t0:.0f} s with {workers} workers")
+
 # Lightmaps: phones get a set capped at 2048 px (4096 px maps can crash an iPhone tab).
 def pack_lightmaps():
     from PIL import Image
@@ -110,7 +170,11 @@ def pack_lightmaps():
         return p if os.path.exists(p) else os.path.join(lmdir, n + ".webp")
     for f in os.listdir(small):
         os.remove(os.path.join(small, f))
-    if KTX2:
+    for k in ("files", "small_files"):
+        meta.pop(k, None)
+    if not KTX2 and KTX2_NODE:
+        encode_lightmaps_node(meta, names, source, lmdir, small)
+    elif KTX2:
         # gltfpack encodes images only inside a glTF: wrap every lightmap in a throwaway glTF
         import struct as st
         tmp = os.path.join(OUT, "lm_ktx"); os.makedirs(tmp, exist_ok=True)
@@ -157,7 +221,9 @@ def pack_lightmaps():
     return meta["format"]
 
 fmt = pack_lightmaps()
-lmfiles = [f for f in os.listdir(os.path.join(SITE, "lm")) if f.endswith("." + fmt)]
+lmmeta = json.load(open(os.path.join(SITE, "lm", "lm.json")))
+lmfiles = (list(lmmeta["files"].values()) if "files" in lmmeta else
+           [f for f in os.listdir(os.path.join(SITE, "lm")) if f.endswith("." + fmt)])
 files = (["mansion.json", "sky.jpg", "lm/lm.json"] + sorted("lm/" + f for f in lmfiles)
          + sorted("lm/m/" + f for f in os.listdir(os.path.join(SITE, "lm", "m"))))
 manifest = {f: os.path.getsize(os.path.join(SITE, f)) for f in files}
