@@ -213,3 +213,77 @@ for k in range(2600):
     dr.ellipse([cx - rad, cy - rad * 1.6, cx + rad, cy + rad * 1.6], fill=(int(28 * g), int(58 * g), int(26 * g), 255))
 im.save(os.path.join(OUT, "leaves_cypress.png"))
 print("realism textures ok")
+
+# ---------------------------------------------------------------------------
+# Furniture props and garden detail
+# ---------------------------------------------------------------------------
+# palette.png: 8x8 swatches; build_mansion.py points prop faces at a swatch (order must match there)
+SW = [(0.92, 0.91, 0.88), (0.10, 0.14, 0.26), (0.45, 0.10, 0.09), (0.12, 0.25, 0.16), (0.70, 0.52, 0.20),
+      (0.15, 0.15, 0.16), (0.88, 0.83, 0.72), (0.66, 0.33, 0.22), (0.33, 0.41, 0.52), (0.42, 0.42, 0.22),
+      (0.36, 0.08, 0.14), (0.76, 0.68, 0.55), (0.55, 0.62, 0.52), (0.05, 0.05, 0.05), (0.62, 0.72, 0.64),
+      (0.95, 0.95, 0.93), (0.92, 0.78, 0.15), (0.45, 0.65, 0.18), (0.92, 0.48, 0.10), (0.62, 0.46, 0.30),
+      (0.62, 0.60, 0.57), (0.55, 0.25, 0.12), (0.78, 0.58, 0.55), (0.20, 0.38, 0.14), (0.93, 0.90, 0.82),
+      (0.20, 0.36, 0.58)]
+pal = np.zeros((256, 256, 3)) + 0.5
+for i, c in enumerate(SW):
+    r, q = divmod(i, 8)
+    cell = np.array(c)[None, None] * (0.96 + 0.06 * noise(32, 8)[..., None])
+    pal[r * 32:(r + 1) * 32, q * 32:(q + 1) * 32] = cell
+Image.fromarray(np.clip(pal * 255, 0, 255).astype(np.uint8)).save(os.path.join(OUT, "palette.png"))
+
+# gravel: packed rounded pebbles in warm greys
+G = 1024
+img = Image.new("RGB", (G, G), (150, 142, 128)); hgt = Image.new("L", (G, G), 40)
+d = ImageDraw.Draw(img); dh = ImageDraw.Draw(hgt)
+for k in range(26000):
+    cx, cy = rng.random(2) * G
+    r = rng.uniform(3, 9); e = rng.uniform(0.6, 1.0)
+    t = rng.uniform(0.55, 1.15); warm = rng.uniform(-8, 10)
+    col = (int(min(255, 178 * t + warm)), int(min(255, 170 * t + warm * 0.6)), int(min(255, 156 * t)))
+    for ox in (-G, 0, G):
+        for oy in (-G, 0, G):
+            bb = [cx + ox - r, cy + oy - r * e, cx + ox + r, cy + oy + r * e]
+            d.ellipse(bb, fill=col); dh.ellipse(bb, fill=int(120 + 120 * rng.random()))
+img = img.filter(ImageFilter.GaussianBlur(0.6))
+img.save(os.path.join(OUT, "gravel.jpg"), quality=88)
+save_normal(np.asarray(hgt.filter(ImageFilter.GaussianBlur(1.6))) / 255.0, "gravel_n.jpg", 5)
+
+# grass tuft card: a clump of tapered blades rising from the bottom edge
+S = 512
+im = Image.new("RGBA", (S, S), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
+r = np.random.default_rng(5)
+for k in range(70):
+    bx = S * 0.5 + r.normal(0, S * 0.12); h = r.uniform(0.35, 0.95) * S
+    lean = r.normal(0, 0.35); w = r.uniform(5, 11)
+    g = r.uniform(0.7, 1.15); dry = r.random() < 0.15
+    col = (int((96 if dry else 58) * g), int((104 if dry else 96) * g), int((52 if dry else 36) * g), 255)
+    pts = []
+    for t in np.linspace(0, 1, 9):
+        x = bx + lean * h * t * t; y = S - h * t; ww = w * (1 - t) ** 0.8
+        pts.append((x - ww / 2, y))
+    for t in np.linspace(1, 0, 9):
+        x = bx + lean * h * t * t; y = S - h * t; ww = w * (1 - t) ** 0.8
+        pts.append((x + ww / 2, y))
+    dr.polygon(pts, fill=col)
+im.save(os.path.join(OUT, "grass_tuft.png"))
+
+# flower card: leafy stems with white and lavender blossoms
+im = Image.new("RGBA", (S, S), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
+r = np.random.default_rng(9)
+for k in range(28):
+    bx = S * 0.5 + r.normal(0, S * 0.14); h = r.uniform(0.45, 0.9) * S; lean = r.normal(0, 0.2)
+    top = (bx + lean * h, S - h)
+    dr.line([(bx, S), top], fill=(54, 84, 40, 255), width=4)
+    for j in range(3):
+        t = r.uniform(0.15, 0.6); y = S - h * t; x = bx + lean * h * t
+        dr.ellipse([x - 12, y - 4, x + 12, y + 4], fill=(62, 98, 46, 255))
+    lav = r.random() < 0.5
+    for j in range(14):
+        ox, oy = r.normal(0, 13), r.normal(0, 18) - 10
+        c = (176, 150, 210, 255) if lav else (240, 238, 232, 255)
+        g = r.uniform(0.85, 1.05)
+        rr = r.uniform(5, 9)
+        dr.ellipse([top[0] + ox - rr, top[1] + oy - rr, top[0] + ox + rr, top[1] + oy + rr],
+                   fill=(int(c[0] * g), int(c[1] * g), int(c[2] * g), 255))
+im.save(os.path.join(OUT, "flower_card.png"))
+print("prop and garden textures ok")
