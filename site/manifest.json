@@ -1,7 +1,7 @@
 {
  "mansion.json": 7340200,
  "sky.jpg": 215615,
- "lm/lm.json": 574,
+ "lm/lm.json": 640,
  "lm/art.webp": 2638,
  "lm/fabric_cream.webp": 64820,
  "lm/fabric_grey.webp": 7086,
@@ -18,5 +18,22 @@
  "lm/pool_tile.webp": 20314,
  "lm/teak.webp": 113928,
  "lm/travertine.webp": 70072,
- "lm/walnut.webp": 47710
+ "lm/walnut.webp": 47710,
+ "lm/m/art.webp": 2586,
+ "lm/m/fabric_cream.webp": 64062,
+ "lm/m/fabric_grey.webp": 6948,
+ "lm/m/fabric_sand.webp": 35728,
+ "lm/m/grass.webp": 66138,
+ "lm/m/grass_far.webp": 26076,
+ "lm/m/hedge.webp": 128410,
+ "lm/m/marble_dark.webp": 115078,
+ "lm/m/marble_floor.webp": 52458,
+ "lm/m/marble_white.webp": 225582,
+ "lm/m/metal_black.webp": 1926,
+ "lm/m/paving.webp": 55836,
+ "lm/m/plaster.webp": 52588,
+ "lm/m/pool_tile.webp": 19872,
+ "lm/m/teak.webp": 110644,
+ "lm/m/travertine.webp": 67220,
+ "lm/m/walnut.webp": 46412
 }
