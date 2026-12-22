@@ -267,6 +267,12 @@ const MARBLE_FRAG = `
   float slab = texture2D( causticMap, vWPos.xz * 0.045 + vWPos.y * 0.03 ).g;
   float vein = 1.0 - clamp( dot( diffuseColor.rgb, vec3( 0.3, 0.59, 0.11 ) ) * 1.6, 0.0, 1.0 );
   roughnessFactor = clamp( roughnessFactor * ( 0.7 + 0.6 * slab ) + 0.12 * vein, 0.03, 1.0 );`;
+// Lawn: real grass varies in broad patches (lusher, drier, freshly mown), never one flat green.
+const LAWN_FRAG = `
+  float lush = texture2D( causticMap, vWPos.xz * 0.011 ).g;
+  float dry = smoothstep( 0.55, 0.85, texture2D( causticMap, vWPos.xz * 0.0047 + 0.37 ).g );
+  diffuseColor.rgb *= mix( 0.86, 1.1, lush );
+  diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 1.12, 1.04, 0.72 ), dry * 0.45 );`;
 const MARBLE_SSS = 'irradiance += lightMapIrradiance * vec3( 1.0, 0.9, 0.78 ) * 0.06;';
 // Wet coping: the marble right at the pool's edge is darker and glossy, in patches.
 // Pool in three.js coordinates: x -14..10, z -24..-16; coping top at y = 0.64.
@@ -357,6 +363,8 @@ function restyle(mesh) {
       o = { frag: woodFrag(name === 'walnut' ? 0.06 : 0.22) }; key = name;
     } else if (name === 'pool_tile') {
       o = { irr: CAUSTIC_IRR }; key = 'pool';
+    } else if (name === 'grass' || name === 'grass_far') {
+      o = { frag: LAWN_FRAG }; key = 'lawn';
     }
     bakeShader(m, key, o);
     mesh.material = m;
@@ -386,8 +394,8 @@ function restyle(mesh) {
   } else if (name === 'water') {
     // real refraction: the tiles below are seen bent through the moving surface, tinted with depth
     mesh.material = new THREE.MeshPhysicalMaterial({
-      color: 0xffffff, roughness: 0.03, metalness: 0, transmission: 1, thickness: 1.4, ior: 1.333,
-      attenuationColor: new THREE.Color(0.08, 0.6, 0.68), attenuationDistance: 0.9, envMapIntensity: 1.0,
+      color: 0xffffff, roughness: 0.03, metalness: 0, transmission: 1, thickness: 0.7, ior: 1.333,
+      attenuationColor: new THREE.Color(0.2, 0.72, 0.74), attenuationDistance: 1.0, envMapIntensity: 1.0,
       normalMap: wn, normalScale: new THREE.Vector2(0.09, 0.09) });
     // (one water surface, one Fresnel reflection: a second clearcoat layer doubled the sky's glare and
     //  made the pool look milky; the reflection probe below gives it the house and trees to mirror)
