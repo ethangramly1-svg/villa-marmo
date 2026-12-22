@@ -146,24 +146,39 @@ col[..., 2] *= 0.9 + 0.1 * big
 save(col, "grass.jpg")
 save_normal(blade * 0.8 + mid * 0.4, "grass_n.jpg", 5)
 
-# hedge: dense small leaves (voronoi-like cells)
-H = 1024
-pts = rng.random((2600, 2)) * H
-img = Image.new("RGB", (H, H), (20, 52, 18)); hgt = Image.new("L", (H, H), 0)
+# hedge: clipped boxwood, ~1.5 cm leaves in three depth layers over a dark interior (gaps read as
+# depth), with broad patches of lighter and darker growth so the 1.2 m tile doesn't repeat visibly
 from PIL import ImageDraw
+H = 1024
+img = Image.new("RGB", (H, H), (7, 18, 7)); hgt = Image.new("L", (H, H), 0)
 d = ImageDraw.Draw(img); dh = ImageDraw.Draw(hgt)
-for k in range(9000):
-    cx, cy = rng.random(2) * H
-    r = rng.uniform(5, 11); a = rng.uniform(0, np.pi)
-    g = rng.uniform(0.55, 1.15)
-    colr = (int(26 * g), int(70 * g), int(22 * g))
-    for ox in (-H, 0, H):
-        for oy in (-H, 0, H):
-            bb = [cx + ox - r, cy + oy - r * 0.55, cx + ox + r, cy + oy + r * 0.55]
-            d.ellipse(bb, fill=colr); dh.ellipse(bb, fill=int(110 + 140 * rng.random()))
-img.save(os.path.join(OUT, "hedge.jpg"), quality=88)
-hh = np.asarray(hgt.filter(ImageFilter.GaussianBlur(1.5))) / 255.0
-save_normal(hh, "hedge_n.jpg", 4)
+hr = np.random.default_rng(21)
+for layer, (count, shade, z) in enumerate(((7000, 0.42, 70), (6500, 0.72, 150), (3800, 1.02, 230))):
+    for k in range(count):
+        cx, cy = hr.random(2) * H
+        r = hr.uniform(5, 9); a = hr.uniform(0, np.pi)
+        g = shade * hr.uniform(0.82, 1.18)
+        base = np.array((30, 74, 24)) * g * (1 + hr.uniform(-0.06, 0.06, 3))
+        ca, sa = np.cos(a), np.sin(a)
+        def leaf(scale, off):
+            pts = []
+            for t in np.linspace(0, 2 * np.pi, 10, endpoint=False):
+                px, py = np.cos(t) * r * scale, np.sin(t) * r * 0.58 * scale
+                pts.append((px * ca - py * sa + off[0], px * sa + py * ca + off[1]))
+            return pts
+        for ox in (-H, 0, H):
+            for oy in (-H, 0, H):
+                if not (-12 < cx + ox < H + 12 and -12 < cy + oy < H + 12):
+                    continue
+                o = (cx + ox, cy + oy)
+                d.polygon(leaf(1.0, o), fill=tuple(int(v) for v in base))
+                d.polygon(leaf(0.55, (o[0] - r * 0.15, o[1] - r * 0.12)), fill=tuple(int(min(255, v * 1.18)) for v in base))
+                dh.polygon(leaf(1.0, o), fill=int(z + hr.uniform(-15, 15)))
+col = np.asarray(img).astype(np.float32) / 255
+col *= (0.86 + 0.28 * fbm(H, 3, 4))[..., None]
+save(np.clip(col, 0, 1), "hedge.jpg")
+hh = np.asarray(hgt.filter(ImageFilter.GaussianBlur(1.2)).resize((512, 512), Image.LANCZOS)) / 255.0
+save_normal(hh, "hedge_n.jpg", 2.5)          # 512 px is plenty for leaf relief (and halves the download)
 
 # bark
 B = 512
@@ -173,45 +188,101 @@ v = np.clip(h * 0.4 + streak * 0.6, 0, 1)
 save(np.array([0.30, 0.25, 0.20])[None, None] * (0.5 + 0.8 * v[..., None]), "bark.jpg")
 save_normal(streak * 2 + h, "bark_n.jpg", 4)
 
-def leaf_card(name, leaves, size_rng, colours, elong, seed):
-    """RGBA texture of a cluster of leaves on a twig, used on alpha-tested cards."""
+def leaf_shape(L, W, n=10, base_w=0.75):
+    """Pointed leaf outline along +x from the stalk at the origin."""
+    up, dn = [], []
+    for u in np.linspace(0, 1, n):
+        w = W * np.sin(np.pi * u) ** base_w * (1 - 0.25 * u)
+        up.append((u * L, w)); dn.append((u * L, -w))
+    return up + dn[::-1]
+
+def spray(name, S, twigs, per_twig, leaf_len, aspect, palette, seed, stem=(74, 60, 42), under=None,
+          opposite=False, spread=(28, 62), twig_len=(0.32, 0.55), fill=0.0):
+    """RGBA texture of a real-scale leaf spray: a curving stem with side twigs, small leaves along all of
+    them, each leaf two-tone (lit and shaded half) with a lighter midrib and its own tint. Drawn at 2x and
+    reduced, so the alpha edge is smooth for alpha-to-coverage."""
     r = np.random.default_rng(seed)
-    S = 512
-    im = Image.new("RGBA", (S, S), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
-    dr.line([(S * 0.5, S * 0.98), (S * 0.5, S * 0.12)], fill=(70, 58, 40, 255), width=4)
-    for k in range(leaves):
-        t = r.uniform(0.15, 0.95)
+    SS = S * 2
+    im = Image.new("RGBA", (SS, SS), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
+    def bez(p0, p1, p2, t):
+        return ((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0],
+                (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1])
+    curves = []
+    p0 = (SS * 0.5, SS * 0.99); p2 = (SS * r.uniform(0.42, 0.58), SS * 0.06); p1 = (SS * r.uniform(0.35, 0.65), SS * 0.5)
+    curves.append((p0, p1, p2, 1.0))
+    for k in range(twigs):
+        t = r.uniform(0.12, 0.85)
+        b = bez(p0, p1, p2, t)
         side = 1 if k % 2 else -1
-        bx, by = S * 0.5, S * (1 - t)
-        L = r.uniform(*size_rng) * S
-        W = L / elong
-        ang = np.radians(side * r.uniform(40, 88) - 90)
-        ca, sa = np.cos(ang), np.sin(ang)
-        pts = []
-        for u in np.linspace(0, 1, 14):
-            w = W * np.sin(np.pi * u) ** 0.8
-            pts.append((u * L, w))
-        for u in np.linspace(1, 0, 14):
-            w = W * np.sin(np.pi * u) ** 0.8
-            pts.append((u * L, -w))
-        poly = [(bx + px * ca - py * sa, by + px * sa + py * ca) for px, py in pts]
-        c = colours[r.integers(len(colours))]
-        g = r.uniform(0.8, 1.15)
-        dr.polygon(poly, fill=(int(c[0] * g), int(c[1] * g), int(c[2] * g), 255))
-        dr.line([(bx, by), (bx + L * 0.9 * ca, by + L * 0.9 * sa)], fill=(int(c[0] * 1.25), int(c[1] * 1.2), int(c[2] * 1.1), 255), width=1)
+        ang = np.radians(-90 + side * r.uniform(*spread))
+        Lt = SS * r.uniform(*twig_len) * (1.15 - 0.5 * t)
+        e = (b[0] + Lt * np.cos(ang), b[1] + Lt * np.sin(ang))
+        m = ((b[0] + e[0]) / 2 + side * Lt * 0.12, (b[1] + e[1]) / 2 - Lt * 0.1)
+        curves.append((b, m, e, 0.6))
+    for c in curves:
+        pts = [bez(c[0], c[1], c[2], t) for t in np.linspace(0, 1, 16)]
+        dr.line(pts, fill=stem + (255,), width=max(2, int(SS * 0.006 * c[3] * 2)))
+    leaves = []
+    for c in curves:
+        n = per_twig if c[3] < 1 else int(per_twig * 1.2)
+        for k in range(n):
+            t = 0.12 + 0.88 * (k + r.uniform(0, 0.6)) / n
+            b = bez(c[0], c[1], c[2], t); b2 = bez(c[0], c[1], c[2], min(1, t + 0.02))
+            da = np.arctan2(b2[1] - b[1], b2[0] - b[0])
+            sides = (1, -1) if opposite else ((1,) if k % 2 else (-1,))
+            for side in sides:
+                a = da + side * np.radians(r.uniform(*spread))
+                L = SS * leaf_len * r.uniform(0.7, 1.2) * (0.75 + 0.35 * (1 - t))
+                leaves.append((b, a, L, r.uniform(0, 1)))
+    r.shuffle(leaves)
+    for (b, a, L, z) in leaves:
+        W = L / aspect
+        ca, sa = np.cos(a), np.sin(a)
+        shape = leaf_shape(L, W)
+        poly = [(b[0] + x * ca - y * sa, b[1] + x * sa + y * ca) for x, y in shape]
+        c = np.array(palette[r.integers(len(palette))], np.float32)
+        if under is not None and r.random() < 0.3:
+            c = np.array(under, np.float32)          # some leaves show their paler underside
+        c *= r.uniform(0.78, 1.18)
+        c = np.clip(c * (1 + r.uniform(-0.04, 0.04, 3)), 0, 255)
+        dr.polygon(poly, fill=tuple(int(v) for v in c) + (255,))
+        half = [(b[0] + x * ca - y * sa, b[1] + x * sa + y * ca) for x, y in shape[:len(shape) // 2]] + \
+               [(b[0] + L * ca, b[1] + L * sa), (b[0], b[1])]
+        dr.polygon(half, fill=tuple(int(min(255, v * 1.14)) for v in c) + (255,))      # lit half
+        dr.line([(b[0], b[1]), (b[0] + L * 0.92 * ca, b[1] + L * 0.92 * sa)],
+                fill=tuple(int(min(255, v * 1.3)) for v in c) + (255,), width=max(1, int(SS * 0.002)))
+    im = im.resize((S, S), Image.LANCZOS)
     im.save(os.path.join(OUT, name))
 
-leaf_card("leaves_broad.png", 34, (0.14, 0.24), [(52, 92, 34), (64, 104, 40), (44, 80, 30), (78, 112, 46)], 2.2, 1)
-leaf_card("leaves_olive.png", 60, (0.12, 0.2), [(104, 120, 88), (88, 106, 76), (120, 132, 100)], 5.5, 2)
-# cypress: dense scale foliage, card mostly filled
-S = 512
-im = Image.new("RGBA", (S, S), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
+# broadleaf crowns (woodland, garden trees): ~9 cm leaves on 1.5 m cards
+spray("leaves_broad.png", 512, 12, 20, 0.055, 2.1,
+      [(54, 92, 34), (64, 104, 40), (44, 80, 30), (78, 114, 46), (58, 86, 30)], 1)
+# olive: narrow 6 cm silver-green leaves with pale undersides, on ~0.5 m cards
+spray("leaves_olive.png", 512, 6, 9, 0.12, 5.2, [(98, 116, 84), (86, 104, 74), (112, 126, 96)], 2,
+      stem=(90, 82, 66), under=(138, 150, 130), spread=(22, 48))
+# boxwood sprigs for the hedge fringe: tiny rounded opposite leaves, matching hedge.jpg's greens
+spray("leaves_box.png", 256, 6, 8, 0.07, 1.7, [(30, 74, 24), (36, 84, 28), (24, 62, 20)], 4,
+      stem=(52, 60, 34), opposite=True, spread=(40, 70), twig_len=(0.3, 0.5))
+# cypress: flattened scale-leaf fronds, fanning upward, densely layered with small gaps
+S = 512; SS = S * 2
+im = Image.new("RGBA", (SS, SS), (0, 0, 0, 0)); dr = ImageDraw.Draw(im)
 r = np.random.default_rng(3)
-for k in range(2600):
-    cx, cy = r.normal(S / 2, S / 5.5), r.uniform(S * 0.04, S * 0.98)
-    rad = r.uniform(4, 10); g = r.uniform(0.6, 1.2)
-    dr.ellipse([cx - rad, cy - rad * 1.6, cx + rad, cy + rad * 1.6], fill=(int(28 * g), int(58 * g), int(26 * g), 255))
-im.save(os.path.join(OUT, "leaves_cypress.png"))
+for k in range(110):
+    bx, by = r.normal(SS / 2, SS / 6.5), r.uniform(SS * 0.12, SS * 1.02)
+    a = np.radians(-90 + r.normal(0, 18)); L = SS * r.uniform(0.12, 0.26)
+    g = r.uniform(0.55, 1.15)
+    for j in range(int(L / 7)):
+        t = j / max(1, L / 7)
+        px, py = bx + np.cos(a) * L * t, by + np.sin(a) * L * t
+        for side in (-1, 1):
+            aa = a + side * np.radians(35 + 25 * r.random())
+            ll = L * 0.22 * (1 - 0.7 * t) * r.uniform(0.7, 1.1)
+            ex, ey = px + np.cos(aa) * ll, py + np.sin(aa) * ll
+            rad = SS * 0.006 * (1.4 - t)
+            c = (np.array((30, 62, 28)) * g * (0.85 + 0.35 * t) * r.uniform(0.85, 1.1)).astype(int)
+            dr.line([(px, py), (ex, ey)], fill=tuple(c) + (255,), width=max(2, int(rad * 2.4)))
+            dr.ellipse([ex - rad, ey - rad * 1.5, ex + rad, ey + rad * 1.5], fill=tuple(int(min(255, v * 1.12)) for v in c) + (255,))
+im.resize((S, S), Image.LANCZOS).save(os.path.join(OUT, "leaves_cypress.png"))
 print("realism textures ok")
 
 # ---------------------------------------------------------------------------
@@ -363,8 +434,10 @@ def paving_joint_normals(n):
 
 if os.path.isdir(ASSETS):
     # the far lawn keeps the procedural texture: a 2 m scan tiled at 11 m would look coarse
-    for k in ("grass.jpg", "grass_n.jpg"):
-        shutil.copyfile(os.path.join(OUT, k), os.path.join(OUT, k.replace("grass", "grass_far")))
+    shutil.copyfile(os.path.join(OUT, "grass.jpg"), os.path.join(OUT, "grass_far.jpg"))
+    # the far lawn is only seen from a distance: a 512 px normal map is enough
+    Image.open(os.path.join(OUT, "grass_n.jpg")).resize((512, 512), Image.LANCZOS).save(
+        os.path.join(OUT, "grass_far_n.jpg"), quality=90)
     scanned("travertine", "marble_01", contrast=0.9)
     scanned("paving", "granite_tile", contrast=0.75, edit=paving_joints, normal_edit=paving_joint_normals)
     scanned("walnut", "wood_table_001", contrast=0.8)

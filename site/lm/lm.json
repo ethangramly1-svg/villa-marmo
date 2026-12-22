@@ -1,13 +1,13 @@
 {
  "scale": {
   "art": 2.4922,
-  "fabric_cream": 2.5453,
+  "fabric_cream": 2.6405,
   "fabric_grey": 1.936,
-  "fabric_sand": 2.9129,
+  "fabric_sand": 2.8662,
   "grass": 1.9762,
   "grass_far": 2.445,
   "gravel": 2.3857,
-  "hedge": 2.7605,
+  "hedge": 2.7248,
   "marble_dark": 3.5302,
   "marble_dark_in": 2.7159,
   "marble_floor": 2.1987,
@@ -18,12 +18,12 @@
   "plaster": 1.7205,
   "plaster_in": 2.0463,
   "pool_tile": 1.6537,
-  "props": 6.2676,
+  "props": 6.6931,
   "props_gloss": 3.0751,
-  "teak": 2.6489,
+  "teak": 2.627,
   "travertine": 2.4868,
   "travertine_in": 2.1993,
-  "walnut": 3.0969
+  "walnut": 3.0726
  },
  "exposure": 0.955328604057977,
  "vertex_scale": 3.0,

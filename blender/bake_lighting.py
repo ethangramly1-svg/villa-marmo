@@ -85,7 +85,7 @@ else:   # model built before lightmaps.json existed
                 "marble_dark": 2048, "travertine": 2048, "paving": 2048, "teak": 2048, "fabric_cream": 1024,
                 "walnut": 1024, "pool_tile": 1024, "fabric_grey": 512, "fabric_sand": 1024, "art": 256,
                 "grass_far": 1024, "metal_black": 1024}
-VERTEX = ["leaves_broad", "leaves_olive", "leaves_cypress", "bark", "flowers", "foliage", "gold",
+VERTEX = ["leaves_broad", "leaves_olive", "leaves_cypress", "leaves_box", "bark", "flowers", "foliage", "gold",
           "grass_tufts", "flower_cards"]
 
 # ---------------------------------------------------------------- sky

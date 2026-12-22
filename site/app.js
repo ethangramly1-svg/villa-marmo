@@ -285,8 +285,25 @@ const wn2 = wn.clone(); wn2.needsUpdate = true;
 const weave = weaveNormals(); weave.repeat.set(260, 260);
 const brushed = brushedNormals(); brushed.repeat.set(30, 2);
 const VS = lm.vertex_scale;
-const UNLIT_BAKED = new Set(['leaves_broad', 'leaves_olive', 'leaves_cypress', 'bark', 'flowers', 'foliage',
-                             'grass_tufts', 'flower_cards']);
+const UNLIT_BAKED = new Set(['leaves_broad', 'leaves_olive', 'leaves_cypress', 'leaves_box', 'bark', 'flowers',
+                             'foliage', 'grass_tufts', 'flower_cards']);
+// a slow breeze: each card's twig end stays put and its leafy tip drifts a few centimetres (metres)
+const SWAY = { leaves_broad: 0.035, leaves_olive: 0.025, leaves_cypress: 0.012, leaves_box: 0.008,
+               grass_tufts: 0.02, flower_cards: 0.02 };
+function addSway(m, amp) {
+  if (reduce || !amp) return;
+  m.onBeforeCompile = sh => {
+    sh.uniforms.uTime = uTime;
+    sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      float tip = 1.0 - uv.y;                       // glTF flips v: 1 at the card's twig end
+      vec3 wp = (modelMatrix * vec4(position, 1.0)).xyz;
+      float ph = wp.x * 0.35 + wp.y * 0.27 + wp.z * 0.31;
+      float gust = 0.75 + 0.25 * sin(uTime * 0.23 + wp.x * 0.02);
+      transformed.x += tip * ${amp.toFixed(3)} * gust * (sin(uTime * 1.3 + ph) + 0.5 * sin(uTime * 2.9 + ph * 1.7));
+      transformed.z += tip * ${(amp * 0.6).toFixed(3)} * gust * sin(uTime * 1.7 + ph * 1.3);`);
+  };
+  m.customProgramCacheKey = () => 'sway' + amp;
+}
 const GLOSS = { marble_floor: [0.1, 1.0], marble_dark: [0.14, 0.8], marble_white: [0.22, 0.35], walnut: [0.4, 0.25],
                 pool_tile: [0.2, 0.5], metal_black: [0.3, 0], props_gloss: [0.12, 0.6] };
 
@@ -324,9 +341,12 @@ function restyle(mesh) {
   } else if (UNLIT_BAKED.has(name)) {
     // foliage: lighting baked per vertex (sun, shade under the canopy, sky bounce)
     const card = name.startsWith('leaves') || name === 'grass_tufts' || name === 'flower_cards';
+    // cards: alpha-to-coverage (the scene renders with 4x MSAA) gives leaf edges soft, anti-aliased
+    // outlines instead of hard alpha-test stair steps
     mesh.material = new THREE.MeshBasicMaterial({
       name, map: old.map, vertexColors: true, color: old.color.clone().multiplyScalar(VS),
-      alphaTest: card ? 0.5 : 0, side: card ? THREE.DoubleSide : THREE.FrontSide });
+      alphaTest: card ? 0.35 : 0, alphaToCoverage: card, side: card ? THREE.DoubleSide : THREE.FrontSide });
+    if (card) addSway(mesh.material, SWAY[name]);
   } else if (name === 'glass') {
     mesh.material = new THREE.MeshPhysicalMaterial({
       color: 0xeef6f7, metalness: 0, roughness: 0.02, transparent: true, opacity: 0.1,

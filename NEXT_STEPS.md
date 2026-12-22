@@ -51,6 +51,20 @@ Notes for the next session working through `GPU_REALISM_PROMPT.md` on this PC
 - Camera: two-point perspective (app.js `aim()`): level camera plus lens shift, so verticals stay
   vertical; full up to 20 deg of tilt, fading out by 35 deg so aerials keep natural perspective.
 
+## Trees and hedges (2026-12-21)
+
+- Leaf textures (make_textures.py `spray()`): real-scale leaves (broadleaf ~9 cm, olive 6 cm) on
+  branching twigs, two-tone per leaf, drawn at 2x for smooth alpha; cypress fronds; boxwood sprigs
+  (`leaves_box`) and a three-layer boxwood hedge texture.
+- Crowns (build_mansion.py `leafy_tree()`): 5-9 leaf clumps per tree on limbs, cards on each clump's
+  shell. Cards carry custom normals pointing out of their clump (`card(centre=...)`), so the per-vertex
+  bake shades each crown as a volume instead of random flat cards. Cypresses: denser upward fronds with
+  an irregular outline and normals out from the trunk axis.
+- Hedges (`hedge()`): rounded profile swept along the hedge with a few cm of bulge, plus a fringe of
+  boxwood sprigs along the top edges and on topiary (`topiary_fringe()`).
+- Site: alpha-to-coverage for soft leaf edges and a gentle breeze in the vertex shader (`SWAY`), off
+  under reduced motion.
+
 ## Not done
 
 1. **KTX2 (done for lightmaps).** All 24 lightmaps are KTX2 on desktop and phone via the native

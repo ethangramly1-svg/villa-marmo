@@ -55,6 +55,7 @@ MATS = {
     "leaves_broad": dict(tex="leaves_broad.png", rough=0.6, cards=True),
     "leaves_olive": dict(tex="leaves_olive.png", rough=0.6, cards=True),
     "leaves_cypress": dict(tex="leaves_cypress.png", rough=0.7, cards=True),
+    "leaves_box":   dict(tex="leaves_box.png", rough=0.7, cards=True),       # boxwood fringe on the hedges
     "water":        dict(col=(0.05, 0.45, 0.6), rough=0.02, alpha=0.75),
     "art":          dict(col=(0.75, 0.55, 0.35), rough=0.6),
     # props share one colour-swatch texture: each face's UVs point at one swatch (books, towels, ceramics)
@@ -64,13 +65,15 @@ MATS = {
     "grass_tufts":  dict(tex="grass_tuft.png", rough=0.8, cards=True),
     "flower_cards": dict(tex="flower_card.png", rough=0.7, cards=True),
 }
-GEO = {k: dict(v=[], f=[], s=[], fuv=[]) for k in MATS}
+GEO = {k: dict(v=[], f=[], s=[], fuv=[], n=[]) for k in MATS}
 LIGHTS = []   # point lights for the website: {pos, color, intensity, distance}
 
-def add_mesh(mat, verts, faces, smooth=False, M=None, uvs=None):
+def add_mesh(mat, verts, faces, smooth=False, M=None, uvs=None, normals=None):
     """uvs: optional list of per-face UV lists (one (u, v) per corner); faces without one get
-    world-projected UVs."""
+    world-projected UVs. normals: optional per-vertex shading normals (used when every part of the
+    material supplies them: foliage cards shade as one soft volume this way)."""
     g = GEO[mat]
+    g["n"].extend(normals if normals is not None else [None] * len(verts))
     g["fuv"].extend(uvs if uvs is not None else [None] * len(faces))
     base = len(g["v"])
     if M is not None:
@@ -92,6 +95,113 @@ def box(mat, x0, x1, y0, y1, z0, z1):
     v = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
          (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
     add_mesh(mat, v, CUBE_F)
+
+CARD_UV = [(0, 0), (1, 0), (1, 1), (0, 1)]
+
+def card(mat, c, size, yaw, pitch, roll=0.0, centre=None, crown=None, mix=0.6):
+    """One leaf card: a quad whose bottom edge is the twig base. With centre (and crown), each corner's
+    shading normal points out from that leaf clump (blended with the whole crown's centre), so the
+    baked light shades the foliage as a soft volume instead of as randomly facing flat cards."""
+    M = xform(c, rz=yaw, rx=pitch, ry=roll)
+    h = size / 2
+    v = [(-h, 0, -h * 0.2), (h, 0, -h * 0.2), (h, 0, size * 0.8), (-h, 0, size * 0.8)]
+    if centre is None:
+        add_mesh(mat, v, [(0, 1, 2, 3)], False, M, [CARD_UV])
+        return
+    vw = [M @ Vector(p) for p in v]
+    cc = Vector(centre); cr = Vector(crown if crown is not None else centre)
+    ns = []
+    for p in vw:
+        a = (p - cc); b = (p - cr)
+        a = a.normalized() if a.length > 1e-6 else Vector((0, 0, 1))
+        b = b.normalized() if b.length > 1e-6 else Vector((0, 0, 1))
+        n = (a * mix + b * (1 - mix) + Vector((0, 0, 0.15))).normalized()
+        ns.append(tuple(n))
+    add_mesh(mat, [tuple(p) for p in vw], [(0, 1, 2, 3)], False, None, [CARD_UV], ns)
+
+# Clipped hedges: a rounded profile (radiused top edges) swept along the hedge, with gentle bulges of a
+# few centimetres so no edge is ruler-straight, and a sparse fringe of boxwood sprigs breaking the top
+# edges (real clipped hedges always have a few shoots poking out).
+import random as _random
+HRNG = _random.Random(17)
+
+def hedge(x0, x1, y0, y1, z0, z1, fringe=True):
+    x0, x1 = sorted((x0, x1)); y0, y1 = sorted((y0, y1)); z0, z1 = sorted((z0, z1))
+    along_x = (x1 - x0) >= (y1 - y0)
+    L, w = ((x1 - x0), (y1 - y0)) if along_x else ((y1 - y0), (x1 - x0))
+    a0 = x0 if along_x else y0
+    lat = (y0 + y1) / 2 if along_x else (x0 + x1) / 2
+    H = z1 - z0
+    r = min(0.22, w * 0.32, H * 0.3)
+    prof = []                                              # (lateral, height, normal lateral, normal up)
+    nv = max(1, math.ceil((H - r) / 0.9))
+    prof += [(-w / 2, (H - r) * i / nv, -1.0, 0.0) for i in range(nv + 1)]
+    for i in range(1, 4):
+        t = i / 4 * math.pi / 2
+        prof.append((-w / 2 + r - r * math.cos(t), H - r + r * math.sin(t), -math.cos(t), math.sin(t)))
+    nt = max(1, math.ceil((w - 2 * r) / 0.5))
+    prof += [(-w / 2 + r + (w - 2 * r) * i / nt, H, 0.0, 1.0) for i in range(nt + 1)]
+    for i in range(1, 4):
+        t = i / 4 * math.pi / 2
+        prof.append((w / 2 - r + r * math.sin(t), H - r + r * math.cos(t), math.sin(t), math.cos(t)))
+    prof += [(w / 2, (H - r) * i / nv, 1.0, 0.0) for i in range(nv, -1, -1)]
+    P = len(prof)
+    ph = [HRNG.uniform(0, 6.3) for _ in range(3)]
+    amp = 0.02 + 0.01 * H
+    def disp(a, j):
+        return amp * (math.sin(a * 1.1 + ph[0] + j * 0.37) + 0.6 * math.sin(a * 2.9 + ph[1] - j * 0.53)
+                      + 0.35 * math.sin(a * 6.7 + ph[2] + j * 1.1)) / 1.95
+    def world(a, s_, z):
+        return (a, lat + s_, z0 + z) if along_x else (lat + s_, a, z0 + z)
+    n = max(2, math.ceil(L / (0.45 if H < 1.6 else 0.8)))   # tall boundary hedges are seen from afar
+    verts = []
+    for i in range(n + 1):
+        a = a0 + L * i / n
+        taper = min(1.0, min(a - a0, a0 + L - a) / 0.3)
+        for j, (sl, z, ns, nz) in enumerate(prof):
+            d = disp(a, j) * taper
+            verts.append(world(a, sl + ns * d, z + nz * d))
+    faces = [(i * P + j, (i + 1) * P + j, (i + 1) * P + j + 1, i * P + j + 1) for i in range(n) for j in range(P - 1)]
+    faces.append(tuple(range(P)))                                        # end caps
+    faces.append(tuple(range(n * P + P - 1, n * P - 1, -1)))
+    if not along_x:
+        faces = [tuple(reversed(f)) for f in faces]
+    add_mesh("hedge", verts, faces, True)
+    if not fringe:
+        return
+    yaw0 = 0.0 if along_x else math.pi / 2
+    step = 0.22 if H < 1.6 else 0.3
+    for side, jm in ((-1, nv + 2), (1, P - nv - 3)):                       # mid-points of the two top arcs
+        sl, z, ns, nz = prof[jm]
+        k = 0
+        while k * step < L - 0.15:
+            a = a0 + 0.1 + k * step + HRNG.uniform(-0.06, 0.06); k += 1
+            if HRNG.random() < 0.25:
+                continue
+            out = HRNG.uniform(-0.02, 0.03)
+            p = world(a, sl + ns * out, z + nz * out)
+            card("leaves_box", p, HRNG.uniform(0.18, 0.3), yaw0 + HRNG.uniform(-0.5, 0.5),
+                 side * HRNG.uniform(0.25, 0.85) * (1 if along_x else -1), HRNG.uniform(-0.3, 0.3),
+                 centre=world(a, 0, H * 0.45), mix=1.0)
+    for k in range(int(L * w / 0.4)):                                     # a few shoots on the flat top
+        a = a0 + HRNG.uniform(0.15, L - 0.15); sl = HRNG.uniform(-w / 2 + r, w / 2 - r)
+        card("leaves_box", world(a, sl, H - 0.02), HRNG.uniform(0.15, 0.24), HRNG.uniform(0, 6.3),
+             HRNG.uniform(-0.5, 0.5), 0.0, centre=world(a, sl, H * 0.45), mix=1.0)
+
+def topiary_fringe(c, radius, count, cone_h=None):
+    """Sprigs over a clipped sphere (or a cone of height cone_h standing on c)."""
+    for k in range(count):
+        th = HRNG.uniform(0, 2 * math.pi)
+        if cone_h is None:
+            ph = math.acos(HRNG.uniform(-0.3, 1.0))
+            nrm = Vector((math.sin(ph) * math.cos(th), math.sin(ph) * math.sin(th), math.cos(ph)))
+            p = Vector(c) + nrm * radius * HRNG.uniform(0.97, 1.03); ctr = c
+        else:
+            t = HRNG.uniform(0.0, 0.92); rr = radius * (1 - t)
+            p = Vector((c[0] + rr * math.cos(th), c[1] + rr * math.sin(th), c[2] + t * cone_h))
+            ctr = (c[0], c[1], p.z - 0.2)
+        card("leaves_box", tuple(p), HRNG.uniform(0.16, 0.26), th + math.pi / 2 + HRNG.uniform(-0.4, 0.4),
+             HRNG.uniform(-0.7, 0.2), HRNG.uniform(-0.3, 0.3), centre=ctr, mix=1.0)
 
 def obox(mat, size, M):
     """Box of given size centred at origin, transformed by M."""
@@ -485,7 +595,7 @@ box("marble_white", -24.05, 24.05, 10.8, 10.85, C2 - 0.02, RF + 0.02)
 box("marble_white", -24.05, -24.0, -10.0, 10.8, C2 - 0.02, RF + 0.02)
 box("marble_white", 24.0, 24.05, -10.0, 10.8, C2 - 0.02, RF + 0.02)
 # rooftop parapet planters (subtle detail line)
-box("hedge", -23.6, 23.6, -9.6, -9.0, RF, RF + 0.35)
+hedge(-23.6, 23.6, -9.6, -9.0, RF, RF + 0.35)
 # slab fascia (marble band) on front between floors
 box("marble_white", -HX - W, HX + W, -HY - 0.45, -HY - W, C1 - 0.1, F2)
 
@@ -778,15 +888,6 @@ for x in (-8.2, -6.8):
 # indoor olive trees in marble planters
 import random
 TRNG = random.Random(5)
-CARD_UV = [(0, 0), (1, 0), (1, 1), (0, 1)]
-
-def card(mat, c, size, yaw, pitch, roll=0.0):
-    """One leaf card: a quad whose bottom edge is the twig base."""
-    M = xform(c, rz=yaw, rx=pitch, ry=roll)
-    h = size / 2
-    v = [(-h, 0, -h * 0.2), (h, 0, -h * 0.2), (h, 0, size * 0.8), (-h, 0, size * 0.8)]
-    add_mesh(mat, v, [(0, 1, 2, 3)], False, M, [CARD_UV])
-
 def branch(p0, p1, r0, r1, n=7):
     d = Vector(p1) - Vector(p0)
     mid = (Vector(p0) + Vector(p1)) / 2
@@ -795,29 +896,40 @@ def branch(p0, p1, r0, r1, n=7):
     cyl("bark", 0, 0, -L / 2, L / 2, r0, r1, n, True, False, Mx)
 
 def leafy_tree(x, y, z0, h, R, mat="leaves_broad", cards=260, csize=0.7, trunk_r=0.12, squash=0.8):
-    """Trunk with forking limbs and a crown of leaf cards biased to the outer shell."""
+    """Trunk and limbs carrying a crown of separate leaf clumps (sky shows between them, as in a real
+    tree), each clump a shell of small leaf cards whose normals point out from the clump."""
     top = z0 + h * 0.42
     branch((x, y, z0 - 0.05), (x, y, top), trunk_r, trunk_r * 0.7)
     cz = z0 + h * 0.64
-    limbs = []
-    for k in range(5):
-        a = k * 2 * math.pi / 5 + TRNG.uniform(-0.4, 0.4)
-        e = (x + R * 0.55 * math.cos(a), y + R * 0.55 * math.sin(a), cz + TRNG.uniform(-0.2, 0.35) * R * squash)
-        branch((x, y, top - 0.1), e, trunk_r * 0.6, trunk_r * 0.22, 6)
-        limbs.append(e)
-    for i in range(cards):
-        u = TRNG.random(); th = TRNG.uniform(0, 2 * math.pi); ph = math.acos(TRNG.uniform(-0.75, 1.0))
-        rr = R * (0.5 + 0.5 * u ** 0.45)
-        p = (x + rr * math.sin(ph) * math.cos(th), y + rr * math.sin(ph) * math.sin(th), cz + rr * squash * math.cos(ph))
-        card(mat, p, csize * TRNG.uniform(0.8, 1.2), th + math.pi / 2 + TRNG.uniform(-0.6, 0.6),
-             TRNG.uniform(-1.0, 1.0), TRNG.uniform(-0.5, 0.5))
+    crown = (x, y, cz)
+    K = max(5, min(9, cards // 26))
+    clumps = []
+    for k in range(K):
+        if k == K - 1:                                   # one clump crowning the top
+            a, rr, dz = TRNG.uniform(0, 2 * math.pi), R * 0.12, R * squash * 0.55
+        else:
+            a = k * 2 * math.pi / (K - 1) + TRNG.uniform(-0.35, 0.35)
+            rr = R * TRNG.uniform(0.42, 0.62); dz = TRNG.uniform(-0.35, 0.35) * R * squash
+        c = (x + rr * math.cos(a), y + rr * math.sin(a), cz + dz)
+        rc = R * TRNG.uniform(0.4, 0.56)
+        clumps.append((c, rc))
+        branch((x, y, top - 0.1), (c[0], c[1], c[2] - rc * 0.3), trunk_r * 0.55, trunk_r * 0.18, 6)
+    per = cards // K
+    for c, rc in clumps:
+        for i in range(per):
+            th = TRNG.uniform(0, 2 * math.pi); ph = math.acos(TRNG.uniform(-0.6, 1.0))
+            rr = rc * TRNG.uniform(0.55, 1.0) ** 0.5
+            p = (c[0] + rr * math.sin(ph) * math.cos(th), c[1] + rr * math.sin(ph) * math.sin(th),
+                 c[2] + rr * squash * math.cos(ph))
+            card(mat, p, csize * TRNG.uniform(0.8, 1.2), th + math.pi / 2 + TRNG.uniform(-0.6, 0.6),
+                 TRNG.uniform(-0.9, 0.9), TRNG.uniform(-0.4, 0.4), centre=c, crown=crown)
 
 def olive(x, y, z0, h=2.6, s=1.0, mat="leaves_olive", planter=True):
     if planter:
         cyl("marble_white", x, y, z0, z0 + 0.7 * s, 0.45 * s, 0.4 * s, 24)
         box("bark", x - 0.38 * s, x + 0.38 * s, y - 0.38 * s, y + 0.38 * s, z0 + 0.66 * s, z0 + 0.69 * s)
         z0 += 0.7 * s
-    leafy_tree(x, y, z0, h * 1.25, 0.75 * s, mat, int(140 + 90 * s), 0.42 * max(1.0, s * 0.7), 0.05 * s)
+    leafy_tree(x, y, z0, h * 1.25, 0.75 * s, mat, int(180 + 110 * s), 0.42 * max(1.0, s * 0.7), 0.05 * s)
 olive(-21.0, -6.8, F1); olive(-6.2, -6.8, F1); olive(21.0, 6.8, F1)
 
 # --- KITCHEN + DINING (east wing) --------------------------------------------
@@ -958,14 +1070,15 @@ for k, c in enumerate((SLATE, SAND, OCHRE)):
 
 # low hedges framing the terrace edge (gap at the steps)
 for (a, b) in ((-26, -7.4), (7.4, 26)):
-    box("hedge", a, b, 33.2, 34.0, F1, F1 + 0.9)
+    hedge(a, b, 33.2, 34.0, F1, F1 + 0.9)
 for x in (-26.0, 25.2):
-    box("hedge", x, x + 0.8, 10.0, 33.2, F1, F1 + 0.9)
+    hedge(x, x + 0.8, 10.0, 33.2, F1, F1 + 0.9)
 # topiary spheres in planters along the pool
 for x in (-16.5, 12.5):
     for y in (12.5, 27.5):
         cyl("marble_white", x, y, F1, F1 + 0.6, 0.5, 0.42, 24)
         sphere("hedge", (x, y, F1 + 1.2), 0.65, 32, 20)
+        topiary_fringe((x, y, F1 + 1.2), 0.65, 70)
 
 # ----------------------------------------------------------------------------
 # GARDENS
@@ -987,22 +1100,23 @@ for sx in (-1, 1):
     for sy in (-1, 1):
         xa, xb = sorted((sx * 2.2, sx * 22.0))
         ya, yb = sorted((FOUNT_BACK[1] + sy * 2.2, FOUNT_BACK[1] + sy * 15.0))
-        box("hedge", xa, xb, ya, ya + 0.5, G0, G0 + 0.75)
-        box("hedge", xa, xb, yb - 0.5, yb, G0, G0 + 0.75)
-        box("hedge", xa, xa + 0.5, ya, yb, G0, G0 + 0.75)
-        box("hedge", xb - 0.5, xb, ya, yb, G0, G0 + 0.75)
+        hedge(xa, xb, ya, ya + 0.5, G0, G0 + 0.75)
+        hedge(xa, xb, yb - 0.5, yb, G0, G0 + 0.75)
+        hedge(xa, xa + 0.5, ya, yb, G0, G0 + 0.75)
+        hedge(xb - 0.5, xb, ya, yb, G0, G0 + 0.75)
         # inner knot: concentric smaller frame + topiary cone
         mx, my = (xa + xb) / 2, (ya + yb) / 2
-        box("hedge", mx - 5, mx + 5, my - 0.25, my + 0.25, G0, G0 + 0.6)
-        box("hedge", mx - 0.25, mx + 0.25, my - 4, my + 4, G0, G0 + 0.6)
+        hedge(mx - 5, mx + 5, my - 0.25, my + 0.25, G0, G0 + 0.6)
+        hedge(mx - 0.25, mx + 0.25, my - 4, my + 4, G0, G0 + 0.6)
         cyl("hedge", mx, my, G0, G0 + 2.4, 0.7, 0.0, 32)
+        topiary_fringe((mx, my, G0), 0.7, 90, cone_h=2.4)
 # tall perimeter hedge walls enclosing the estate
 HW = 44.0
-box("hedge", -HW - 1.2, -HW, -42.0, 74.0, G0, G0 + 3.0)
-box("hedge", HW, HW + 1.2, -42.0, 74.0, G0, G0 + 3.0)
-box("hedge", -HW, HW, 72.8, 74.0, G0, G0 + 3.0)
-box("hedge", -HW, -5.0, -42.0, -40.8, G0, G0 + 3.0)
-box("hedge", 5.0, HW, -42.0, -40.8, G0, G0 + 3.0)
+hedge(-HW - 1.2, -HW, -42.0, 74.0, G0, G0 + 3.0)
+hedge(HW, HW + 1.2, -42.0, 74.0, G0, G0 + 3.0)
+hedge(-HW, HW, 72.8, 74.0, G0, G0 + 3.0)
+hedge(-HW, -5.0, -42.0, -40.8, G0, G0 + 3.0)
+hedge(5.0, HW, -42.0, -40.8, G0, G0 + 3.0)
 # gate piers in marble at the driveway
 for x in (-5.4, 4.6):
     box("marble_white", x, x + 0.8, -42.2, -40.6, G0, G0 + 3.6)
@@ -1054,27 +1168,31 @@ for sx in (-1, 1):
 
 # avenue of Italian cypress along both sides of the rear lawn + front court
 def cypress(x, y, h=7.0, r=0.8):
-    """Italian cypress: short trunk and a dense spindle of vertical foliage cards."""
+    """Italian cypress: short trunk and a dense flame of upward fronds, slightly irregular in outline,
+    with normals pointing out from the axis so it shades as one rounded column."""
     cyl("bark", x, y, G0 - 0.05, G0 + 0.7, 0.12, 0.09, 8)
-    n = int(210 * h / 7.0)
+    n = int(330 * h / 7.0)
+    ph1, ph2 = TRNG.uniform(0, 6.3), TRNG.uniform(0, 6.3)
     for i in range(n):
-        t = TRNG.uniform(0.04, 1.0)
-        prof = r * (math.sin(math.pi * min(1.0, t * 1.05)) ** 0.55) * (1.0 - 0.35 * t)
-        rr = prof * TRNG.uniform(0.35, 1.0)
+        t = TRNG.uniform(0.03, 1.0)
         a = TRNG.uniform(0, 2 * math.pi)
-        p = (x + rr * math.cos(a), y + rr * math.sin(a), G0 + 0.3 + t * (h - 0.9))
-        card("leaves_cypress", p, TRNG.uniform(0.75, 1.05), a + math.pi / 2 + TRNG.uniform(-0.5, 0.5),
-             TRNG.uniform(-0.25, 0.25))
+        bulge = 1 + 0.12 * math.sin(t * 9 + ph1 + a) + 0.07 * math.sin(t * 23 + ph2 - 2 * a)
+        prof = r * (math.sin(math.pi * min(1.0, t * 1.05)) ** 0.55) * (1.0 - 0.35 * t) * bulge
+        rr = prof * TRNG.uniform(0.55, 1.0) ** 0.6
+        z = G0 + 0.3 + t * (h - 0.9)
+        p = (x + rr * math.cos(a), y + rr * math.sin(a), z)
+        card("leaves_cypress", p, TRNG.uniform(0.55, 0.8), a + math.pi / 2 + TRNG.uniform(-0.5, 0.5),
+             TRNG.uniform(-0.2, 0.2), centre=(x, y, z - 0.15), crown=(x, y, G0 + h * 0.45), mix=0.8)
 for y in range(38, 71, 6):
     cypress(-30.0, y); cypress(30.0, y)
 for y in (-38, -32, -26, -20, -14):
     cypress(-18.5, y, 6.5); cypress(18.5, y, 6.5)
 cypress(-7.6, -11.6, 6.0, 0.6); cypress(7.6, -11.6, 6.0, 0.6)
 # low hedges lining the motor court
-box("hedge", -15.0, -4.4, -36.6, -36.0, G0, G0 + 0.8)
-box("hedge", 4.4, 15.0, -36.6, -36.0, G0, G0 + 0.8)
-box("hedge", -15.6, -15.0, -36.6, -11.0, G0, G0 + 0.8)
-box("hedge", 15.0, 15.6, -36.6, -11.0, G0, G0 + 0.8)
+hedge(-15.0, -4.4, -36.6, -36.0, G0, G0 + 0.8)
+hedge(4.4, 15.0, -36.6, -36.0, G0, G0 + 0.8)
+hedge(-15.6, -15.0, -36.6, -11.0, G0, G0 + 0.8)
+hedge(15.0, 15.6, -36.6, -11.0, G0, G0 + 0.8)
 # front lawn planting beds with olive trees
 for x in (-20.0, 20.0):
     olive(x, -16.0, G0, 4.0, 1.4, planter=False)
@@ -1100,7 +1218,7 @@ for k in range(150):
     if abs(x) < 26 and y < -40:
         continue
     h = random.uniform(9, 16); s = random.uniform(3.0, 5.0)
-    leafy_tree(x, y, G0, h, s, "leaves_broad" if k % 4 else "leaves_olive", 150, 2.3, 0.28, 0.85)
+    leafy_tree(x, y, G0, h, s, "leaves_broad" if k % 4 else "leaves_olive", 234, 2.1, 0.28, 0.85)
 
 # ----------------------------------------------------------------------------
 # Emit meshes (one object per material) with world-projected UVs
@@ -1174,7 +1292,10 @@ def make_object(name, mat_name, g):
     me = bpy.data.meshes.new(name)
     me.from_pydata(g["v"], [], g["f"])
     me.update()
-    me.polygons.foreach_set("use_smooth", g["s"])
+    custom = g["n"] and all(n is not None for n in g["n"])
+    me.polygons.foreach_set("use_smooth", [True] * len(g["f"]) if custom else g["s"])
+    if custom:
+        me.normals_split_custom_set_from_vertices(g["n"])
     tile = spec.get("tile", 2.0)
     uv = me.uv_layers.new(name="UVMap")
     explicit = g["fuv"] if any(u is not None for u in g["fuv"]) else None

@@ -7,8 +7,8 @@
  },
  "fabric_cream": {
   "res": 1024,
-  "area_m2": 265.5,
-  "cm_per_texel": 2.15,
+  "area_m2": 262.9,
+  "cm_per_texel": 2.14,
   "material": "fabric_cream"
  },
  "fabric_grey": {
@@ -19,8 +19,8 @@
  },
  "fabric_sand": {
   "res": 1024,
-  "area_m2": 168.8,
-  "cm_per_texel": 1.71,
+  "area_m2": 164.5,
+  "cm_per_texel": 1.69,
   "material": "fabric_sand"
  },
  "grass": {
@@ -43,8 +43,8 @@
  },
  "hedge": {
   "res": 1024,
-  "area_m2": 3979.3,
-  "cm_per_texel": 8.31,
+  "area_m2": 3880.2,
+  "cm_per_texel": 8.2,
   "material": "hedge"
  },
  "marble_dark": {
@@ -139,7 +139,7 @@
  },
  "walnut": {
   "res": 1024,
-  "area_m2": 159.5,
+  "area_m2": 159.4,
   "cm_per_texel": 1.66,
   "material": "walnut"
  }
