@@ -901,7 +901,7 @@ def leafy_tree(x, y, z0, h, R, mat="leaves_broad", cards=260, csize=0.7, trunk_r
     branch((x, y, z0 - 0.05), (x, y, top), trunk_r, trunk_r * 0.7)
     cz = z0 + h * 0.64
     crown = (x, y, cz)
-    K = max(5, min(9, cards // 26))
+    K = max(5, min(12, cards // 30))
     clumps = []
     for k in range(K):
         if k == K - 1:                                   # one clump crowning the top
@@ -928,7 +928,7 @@ def olive(x, y, z0, h=2.6, s=1.0, mat="leaves_olive", planter=True):
         cyl("marble_white", x, y, z0, z0 + 0.7 * s, 0.45 * s, 0.4 * s, 24)
         box("bark", x - 0.38 * s, x + 0.38 * s, y - 0.38 * s, y + 0.38 * s, z0 + 0.66 * s, z0 + 0.69 * s)
         z0 += 0.7 * s
-    leafy_tree(x, y, z0, h * 1.25, 0.75 * s, mat, int(180 + 110 * s), 0.42 * max(1.0, s * 0.7), 0.05 * s)
+    leafy_tree(x, y, z0, h * 1.25, 0.75 * s, mat, int(300 + 180 * s), 0.42 * max(1.0, s * 0.7), 0.05 * s)
 olive(-21.0, -6.8, F1); olive(-6.2, -6.8, F1); olive(21.0, 6.8, F1)
 
 # --- KITCHEN + DINING (east wing) --------------------------------------------
@@ -1128,7 +1128,7 @@ def tuft(x, y, s=1.0):
     for k in range(2):                                 # two crossed cards
         card("grass_tufts", (x, y, G0 + size * 0.12), size, yaw + k * math.pi / 2, GRNG.uniform(-0.15, 0.15))
 
-def edge(x0, y0, x1, y1, step=0.32, off=0.12):
+def edge(x0, y0, x1, y1, step=0.2, off=0.12):
     L = math.hypot(x1 - x0, y1 - y0); n = int(L / step)
     nx, ny = -(y1 - y0) / L, (x1 - x0) / L
     for i in range(n):
@@ -1146,7 +1146,7 @@ for (xa, xb) in ((-24.0, -1.6), (1.6, 24.0)):
 edge(3.6, -36.0, 3.6, -90.0); edge(-3.6, -90.0, -3.6, -36.0)      # the drive (Arrival)
 edge(-4.4, -36.6, -15.0, -36.6); edge(15.0, -36.6, 4.4, -36.6)    # outer foot of the motor-court hedges
 edge(-7.0, 35.8, 7.0, 35.8, off=0.05)                              # foot of the terrace steps
-for k in range(140):                                               # scattered clumps round the fountain
+for k in range(260):                                               # scattered clumps round the fountain
     a = GRNG.uniform(0, 2 * math.pi); r = GRNG.uniform(4.75, 5.4)
     tuft(FOUNT_BACK[0] + r * math.cos(a), FOUNT_BACK[1] + r * math.sin(a), 0.8)
 
@@ -1156,7 +1156,7 @@ for sx in (-1, 1):
     for sy in (-1, 1):
         xa, xb = sorted((sx * 2.2, sx * 22.0)); ya, yb = sorted((FOUNT_BACK[1] + sy * 2.2, FOUNT_BACK[1] + sy * 15.0))
         mx, my = (xa + xb) / 2, (ya + yb) / 2
-        for k in range(900):
+        for k in range(1500):
             x = FRNG.uniform(xa + 0.8, xb - 0.8); y = FRNG.uniform(ya + 0.8, yb - 0.8)
             if abs(y - my) < 0.6 and abs(x - mx) < 5.3: continue      # inner hedge cross
             if abs(x - mx) < 0.6 and abs(y - my) < 4.3: continue
@@ -1170,7 +1170,7 @@ def cypress(x, y, h=7.0, r=0.8):
     """Italian cypress: short trunk and a dense flame of upward fronds, slightly irregular in outline,
     with normals pointing out from the axis so it shades as one rounded column."""
     cyl("bark", x, y, G0 - 0.05, G0 + 0.7, 0.12, 0.09, 8)
-    n = int(330 * h / 7.0)
+    n = int(480 * h / 7.0)
     ph1, ph2 = TRNG.uniform(0, 6.3), TRNG.uniform(0, 6.3)
     for i in range(n):
         t = TRNG.uniform(0.03, 1.0)
@@ -1217,7 +1217,7 @@ for k in range(150):
     if abs(x) < 26 and y < -40:
         continue
     h = random.uniform(9, 16); s = random.uniform(3.0, 5.0)
-    leafy_tree(x, y, G0, h, s, "leaves_broad" if k % 4 else "leaves_olive", 234, 2.1, 0.28, 0.85)
+    leafy_tree(x, y, G0, h, s, "leaves_broad" if k % 4 else "leaves_olive", 400, 1.9, 0.28, 0.85)
 
 # ----------------------------------------------------------------------------
 # Emit meshes (one object per material) with world-projected UVs
@@ -1272,14 +1272,14 @@ NO_OCCLUDE = {k for k, v in MATS.items() if v.get("cards") or "alpha" in v or v.
 # Lightmap texel density (metres per texel). Interiors are seen from a few metres away, the grounds from
 # further; grass_far is only ever seen from the aerial shots. MAX_RES caps one atlas; larger regions are
 # split into more atlases.
-DENSITY_IN, DENSITY_OUT, DENSITY_FAR = 0.010, 0.025, 0.25
+DENSITY_IN, DENSITY_OUT, DENSITY_FAR = 0.007, 0.016, 0.25     # desktop-only showcase: sharp light
 COARSE = {"grass": 2.0, "hedge": 1.6}      # soft, textured surfaces: their lighting needs fewer texels
 MAX_RES = 4096
 PACK_EFF = 0.55          # share of an atlas that smart project + pack actually fills
 # Total texel budget across all atlases. It bounds both bake time (~0.21 us per texel-sample on a
 # GTX 1660 SUPER, so 80 M texels x 48 samples is about 13 minutes) and download size. When the wanted
 # densities exceed it, every density is scaled back by the same factor.
-TEXEL_BUDGET = float(os.environ.get("LM_BUDGET_M", "80")) * 1e6
+TEXEL_BUDGET = float(os.environ.get("LM_BUDGET_M", "130")) * 1e6   # ~25 min final bake
 
 def is_indoor(c):
     if abs(c.x) < HX + W and -HY - W < c.y < HY + 0.05 and F1 - 0.05 < c.z < C2 + 0.01:

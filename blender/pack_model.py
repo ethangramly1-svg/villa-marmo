@@ -132,7 +132,7 @@ KTX2_NODE = (os.environ.get("KTX2", "1") != "0" and os.path.exists(NODE)
 KTX2_MAX = 12 * 1024 * 1024
 # LM_UASTC=paving,... encodes those lightmaps as UASTC (larger). Tried for the paving joints: no visible
 # gain, since their slight softening in the distance comes from the mip filter, not the compression.
-LM_UASTC = set(filter(None, os.environ.get("LM_UASTC", "").split(",")))
+LM_UASTC = set(filter(None, os.environ.get("LM_UASTC", "*").split(",")))   # "*" = every lightmap (no size limit here)
 
 def encode_lightmaps_node(meta, names, source, lmdir, small):
     from PIL import Image
@@ -207,8 +207,9 @@ def pack_lightmaps():
         tmp = os.path.join(OUT, "lm_ktx"); os.makedirs(tmp, exist_ok=True)
         for n in names:
             Image.open(source(n)).convert("RGB").save(os.path.join(tmp, n + ".png"))
-        uastc = [n for n in names if n in LM_UASTC]
-        for group, enc in (([n for n in names if n not in LM_UASTC], ["-tq", "9"]), (uastc, ["-tu", "-tq", "9"])):
+        is_u = lambda n: "*" in LM_UASTC or n in LM_UASTC
+        uastc = [n for n in names if is_u(n)]
+        for group, enc in (([n for n in names if not is_u(n)], ["-tq", "9"]), (uastc, ["-tu", "-tq", "9"])):
             if not group: continue
             buf = st.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0) + st.pack("<6f", 0, 0, 1, 0, 0, 1)
             k = len(group)

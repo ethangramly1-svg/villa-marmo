@@ -177,8 +177,8 @@ for layer, (count, shade, z) in enumerate(((7000, 0.42, 70), (6500, 0.72, 150), 
 col = np.asarray(img).astype(np.float32) / 255
 col *= (0.86 + 0.28 * fbm(H, 3, 4))[..., None]
 save(np.clip(col, 0, 1), "hedge.jpg")
-hh = np.asarray(hgt.filter(ImageFilter.GaussianBlur(1.2)).resize((512, 512), Image.LANCZOS)) / 255.0
-save_normal(hh, "hedge_n.jpg", 2.5)          # 512 px is plenty for leaf relief (and halves the download)
+hh = np.asarray(hgt.filter(ImageFilter.GaussianBlur(1.2))) / 255.0
+save_normal(hh, "hedge_n.jpg", 5)
 
 # bark
 B = 512
@@ -377,8 +377,8 @@ def to_srgb(a):
 def load_rgb(path, size):
     return np.asarray(Image.open(path).convert("RGB").resize((size, size), Image.LANCZOS)) / 255.0
 
-def scanned(ours, ph, size=1024, contrast=1.0, mode="channel", colour=True, edit=None, normal_edit=None,
-            nsize=None, q=88):
+def scanned(ours, ph, size=2048, contrast=1.0, mode="channel", colour=True, edit=None, normal_edit=None,
+            nsize=None, q=94):
     diff, nor = (os.path.join(ASSETS, f"{ph}_{k}.jpg") for k in ("diff", "nor"))
     if not (os.path.exists(diff) and os.path.exists(nor)):
         return False
@@ -435,13 +435,11 @@ def paving_joint_normals(n):
 if os.path.isdir(ASSETS):
     # the far lawn keeps the procedural texture: a 2 m scan tiled at 11 m would look coarse
     shutil.copyfile(os.path.join(OUT, "grass.jpg"), os.path.join(OUT, "grass_far.jpg"))
-    # the far lawn is only seen from a distance: a 512 px normal map is enough
-    Image.open(os.path.join(OUT, "grass_n.jpg")).resize((512, 512), Image.LANCZOS).save(
-        os.path.join(OUT, "grass_far_n.jpg"), quality=90)
+    shutil.copyfile(os.path.join(OUT, "grass_n.jpg"), os.path.join(OUT, "grass_far_n.jpg"))
     scanned("travertine", "marble_01", contrast=0.9)
     scanned("paving", "granite_tile", contrast=0.75, edit=paving_joints, normal_edit=paving_joint_normals)
     scanned("walnut", "wood_table_001", contrast=0.8)
     scanned("teak", "black_walnut_veneer_01", contrast=1.6, edit=teak_boards, normal_edit=teak_board_normals)
-    scanned("grass", "leafy_grass", contrast=0.85, mode="luma", nsize=512)
-    scanned("gravel", "gravel_floor_02", contrast=1.0, nsize=512)
-    scanned("plaster", "painted_plaster_wall", colour=False, nsize=512)     # walls stay flat white; relief only
+    scanned("grass", "leafy_grass", contrast=0.85, mode="luma")
+    scanned("gravel", "gravel_floor_02", contrast=1.0)
+    scanned("plaster", "painted_plaster_wall", colour=False)     # walls stay flat white; relief only

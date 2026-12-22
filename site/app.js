@@ -92,8 +92,11 @@ function tForCost(c) {
 // ---------------------------------------------------------------- renderer
 const canvas = document.getElementById('stage');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-const maxDpr = Math.min(devicePixelRatio || 1, phone ? 1.5 : 1.6);
-let dpr = Math.min(maxDpr, 1.25);
+// Desktops render at a fixed 1.25x (light supersampling: crisper edges and foliage). Resolution never
+// rises mid-tour: each change reallocates every render target, and raising it chasing headroom caused
+// hitches. adaptQuality() only lowers it, on machines that cannot hold ~45 fps.
+const maxDpr = phone ? Math.min(devicePixelRatio || 1, 1.5) : Math.max(1.25, Math.min(devicePixelRatio || 1, 2));
+let dpr = maxDpr;
 renderer.setPixelRatio(dpr);
 renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -486,7 +489,7 @@ function useProbe(m, p) {
   m.needsUpdate = true;
 }
 {
-  const size = smallMaps ? 256 : 512;
+  const size = smallMaps ? 256 : 1024;
   // ground floor: the open plan from wall to wall, floor to ceiling (Blender coordinates)
   const inside = makeProbe('in', B(0, 0, 2.0), boxB(-22, 22, -8, 8, 0.6, 5.0), size);
   // pool terrace: bounded by the rear facade, the garden hedges and the treetops
@@ -501,6 +504,18 @@ function useProbe(m, p) {
   }
 }
 renderer.compile(scene, camera);
+// Upload every texture to the GPU now, behind the loading screen: with full-resolution lightmaps and
+// textures, uploading them the first time they came into view stalled single frames for up to a second.
+{
+  const seen = new Set();
+  scene.traverse(o => {
+    if (!o.isMesh) return;
+    for (const m of [].concat(o.material)) for (const k in m) {
+      const t = m[k];
+      if (t && t.isTexture && !seen.has(t)) { seen.add(t); renderer.initTexture(t); }
+    }
+  });
+}
 
 // ---------------------------------------------------------------- smooth scrolling
 // Lenis turns stepped mouse-wheel input into one continuous glide; the camera reads the smoothed value.
@@ -634,7 +649,7 @@ function adaptQuality(dt) {
   frames = 0; acc = 0;
   let next = dpr;
   if (ms > 22 && dpr > 0.6) next = Math.max(0.6, dpr - 0.15);
-  else if (ms < 12 && dpr < maxDpr) next = Math.min(maxDpr, dpr + 0.1);
+  // (no raising: see maxDpr)
   if (next !== dpr) { dpr = next; renderer.setPixelRatio(dpr); composer.setPixelRatio(dpr); composer.setSize(innerWidth, innerHeight); }
 }
 

@@ -80,6 +80,15 @@ Notes for the next session working through `GPU_REALISM_PROMPT.md` on this PC
   GTAO would draw the alpha-tested leaf cards as solid squares in its normal pass.
 - Roof: the hedge strip on the roof is gone.
 
+## Desktop-only, no size budget (2026-12-21)
+
+The owner's call: this is a private realism experiment viewed on a fast wired desktop, so the 20 MB
+download budget no longer applies (phones keep their own smaller lightmap set). Quality settings now:
+lightmaps 0.7 cm/texel indoors and 1.6 cm outdoors (budget 130 M texels, ~25 min final bake), every
+lightmap UASTC KTX2, scanned textures at full 2K with full-size normal maps, denser foliage, 1024 px
+reflection probes, and up to 2x supersampling on desktop (adaptQuality backs off if frames slow down).
+The header no longer has a dark gradient band; its text carries a soft shadow instead.
+
 ## Not done
 
 1. **KTX2 (done for lightmaps).** All 24 lightmaps are KTX2 on desktop and phone via the native
