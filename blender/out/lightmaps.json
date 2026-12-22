@@ -7,7 +7,7 @@
  },
  "fabric_grey": {
   "res": 2048,
-  "area_m2": 146.0,
+  "area_m2": 145.9,
   "cm_per_texel": 0.8,
   "material": "fabric_grey"
  },
@@ -19,8 +19,8 @@
  },
  "grass_far": {
   "res": 2048,
-  "area_m2": 191730.0,
-  "cm_per_texel": 28.83,
+  "area_m2": 191165.7,
+  "cm_per_texel": 28.79,
   "material": "grass_far"
  },
  "gravel": {
@@ -31,8 +31,8 @@
  },
  "hedge": {
   "res": 2048,
-  "area_m2": 3837.0,
-  "cm_per_texel": 4.08,
+  "area_m2": 3798.4,
+  "cm_per_texel": 4.06,
   "material": "hedge"
  },
  "marble_dark": {
@@ -55,8 +55,8 @@
  },
  "marble_white": {
   "res": 2048,
-  "area_m2": 1197.8,
-  "cm_per_texel": 2.28,
+  "area_m2": 1185.8,
+  "cm_per_texel": 2.27,
   "material": "marble_white"
  },
  "marble_white_in": {
@@ -103,8 +103,8 @@
  },
  "props": {
   "res": 512,
-  "area_m2": 15.5,
-  "cm_per_texel": 1.04,
+  "area_m2": 15.2,
+  "cm_per_texel": 1.03,
   "material": "props"
  },
  "props_gloss": {

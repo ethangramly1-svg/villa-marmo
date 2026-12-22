@@ -56,6 +56,8 @@ MATS = {
     "leaves_olive": dict(tex="leaves_olive.png", rough=0.6, cards=True),
     "leaves_cypress": dict(tex="leaves_cypress.png", rough=0.7, cards=True),
     "leaves_box":   dict(tex="leaves_box.png", rough=0.7, cards=True),       # boxwood fringe on the hedges
+    "terrain":      dict(tex="terrain.jpg", rough=0.95),                     # countryside (landscape.py)
+    "far_trees":    dict(tex="tree_tints.png", rough=0.9),
     "water":        dict(col=(0.05, 0.45, 0.6), rough=0.02, alpha=0.75),
     "art":          dict(col=(0.75, 0.55, 0.35), rough=0.6),
     # props share one colour-swatch texture: each face's UVs point at one swatch (books, towels, ceramics)
@@ -509,8 +511,88 @@ UNDER = [POOL, (-24.5, 24.5, -10.5, 8.4), (-6.5, 6.5, -12.3, -10.5), (-26.0, 26.
          (-1.6, 1.6, 35.8, 72.0), (-24.0, 24.0, 52.4, 55.6)]
 for r in rects_minus(ESTATE[0], ESTATE[1], ESTATE[2], ESTATE[3], UNDER):
     box("grass", r[0], r[1], r[2], r[3], -0.3, G0)
-for r in rects_minus(-220, 220, -200, 260, [ESTATE, (-3.6, 3.6, -140.0, -44.0)]):
-    box("grass_far", r[0], r[1], r[2], r[3], -0.3, G0)
+# the grounds outside the hedges: lawn following landscape.height (level at the hedges and the drive,
+# rising and falling a few metres further out), as one grid so its lightmap shows the slopes
+import landscape as LS
+import numpy as _np
+def build_outer_lawn(step=4.0):
+    xs = _np.arange(LS.FLAT[0], LS.FLAT[1] + 0.01, step); ys = _np.arange(LS.FLAT[2], LS.FLAT[3] + 0.01, step)
+    X, Y = _np.meshgrid(xs, ys, indexing="ij"); H = LS.height(X, Y) + 0.15     # +0.15: lawn top at 0 when level
+    H = _np.maximum(H, 0.0)
+    nx, ny = X.shape
+    verts = [(float(X[i, j]), float(Y[i, j]), float(H[i, j])) for i in range(nx) for j in range(ny)]
+    faces = []
+    for i in range(nx - 1):
+        for j in range(ny - 1):
+            cx_, cy_ = (X[i, j] + X[i + 1, j]) / 2, (Y[i, j] + Y[i, j + 1]) / 2
+            if (ESTATE[0] < cx_ < ESTATE[1] and ESTATE[2] < cy_ < ESTATE[3]) or (-3.6 < cx_ < 3.6 and -140 < cy_ < -44):
+                continue
+            faces.append((i * ny + j, (i + 1) * ny + j, (i + 1) * ny + j + 1, i * ny + j + 1))
+    add_mesh("grass_far", verts, faces, True)
+build_outer_lawn()
+def ground_z(x, y):
+    """Lawn height at (x, y) outside the hedges (0 inside)."""
+    return max(0.0, float(LS.height(_np.array([x]), _np.array([y]))[0]) + 0.15)
+
+# ---------------------------------------------------------------------------- countryside
+# Real life doesn't end at the hedge: rolling farmland, woods and olive groves out to 2.6 km (real
+# geometry, lit per vertex), continuing into hills, mountains and a town painted into the sky panorama
+# by bake_lighting.py. Heights and field layout come from landscape.py, shared with the textures.
+def build_countryside():
+    E = LS.EXTENT; N = 240
+    t = _np.linspace(-1, 1, N + 1)
+    s_ = _np.sign(t) * _np.abs(t) ** 1.8 * E                      # vertices crowd toward the estate
+    X, Y = _np.meshgrid(s_, s_, indexing="ij")
+    H = LS.height(X, Y)
+    inside = LS.flat_dist(X, Y) <= 0
+    idx = -_np.ones(X.shape, int); verts = []
+    for i in range(N + 1):
+        for j in range(N + 1):
+            idx[i, j] = len(verts); verts.append((float(X[i, j]), float(Y[i, j]), float(H[i, j])))
+    faces, uvs = [], []
+    uv = lambda x, y: ((x + E) / (2 * E), (y + E) / (2 * E))
+    for i in range(N):
+        for j in range(N):
+            if inside[i, j] and inside[i + 1, j] and inside[i, j + 1] and inside[i + 1, j + 1]:
+                continue                                              # the lawn covers it
+            q = (idx[i, j], idx[i + 1, j], idx[i + 1, j + 1], idx[i, j + 1])
+            faces.append(q); uvs.append([uv(*verts[k][:2]) for k in q])
+    add_mesh("terrain", verts, faces, True, None, uvs)
+    # trees: one irregular crown each, tinted from tree_tints.png (8 swatches: woods 0-4, olives 5-7)
+    bm = bmesh.new(); bmesh.ops.create_icosphere(bm, subdivisions=1, radius=1.0)
+    ico1 = ([tuple(v.co) for v in bm.verts], [tuple(v.index for v in f.verts) for f in bm.faces]); bm.free()
+    bm = bmesh.new(); bmesh.ops.create_icosphere(bm, subdivisions=0, radius=1.0)
+    ico0 = ([tuple(v.co) for v in bm.verts], [tuple(v.index for v in f.verts) for f in bm.faces]); bm.free()
+    TR = random.Random(71)
+    sites = LS.tree_sites()
+    zs = LS.height(_np.array([p[0] for p in sites]), _np.array([p[1] for p in sites]))
+    for (x, y, kind, size), z in zip(sites, zs):
+        vs, fs = ico0 if kind == "olive" else ico1
+        sx, sz = (size, size * 0.75) if kind == "olive" else (size, size * 1.15)
+        lift = sz * (0.55 if kind == "forest" else 0.9 if kind == "olive" else 1.35)
+        ph = TR.uniform(0, 6.3)
+        vv = []
+        for (a, b, c) in vs:
+            k = 1 + 0.16 * math.sin(3 * a + ph) * math.cos(2 * b - ph) + TR.uniform(-0.06, 0.06)
+            vv.append((x + a * sx * k, y + b * sx * k, z + lift + c * sz * k))
+        tint = TR.randrange(5, 8) if kind == "olive" else TR.randrange(0, 5)
+        u = ((tint + 0.5) / 8, 0.5)
+        if kind == "lone":                       # an oak-like crown: three overlapping lobes on a short trunk
+            vv = []
+            fs_all = []
+            for lobe in range(3):
+                ox, oy = TR.uniform(-0.45, 0.45) * size, TR.uniform(-0.45, 0.45) * size
+                oz = size * (0.95 + 0.35 * lobe / 2); ls_ = size * TR.uniform(0.6, 0.8)
+                base = len(vv)
+                for (a, b, c) in vs:
+                    k = 1 + 0.18 * math.sin(3 * a + ph + lobe) * math.cos(2 * b - ph) + TR.uniform(-0.07, 0.07)
+                    vv.append((x + ox + a * ls_ * k, y + oy + b * ls_ * k, z + oz + c * ls_ * 0.85 * k))
+                fs_all += [tuple(base + i for i in f) for f in fs]
+            fs = fs_all
+            cyl("bark", x, y, z - 0.3, z + size * 0.95, 0.2 * size / 6, 0.14 * size / 6, 6)
+        add_mesh("far_trees", vv, fs, True, None, [[u] * len(f) for f in fs])
+    print("countryside:", len(faces), "terrain faces,", len(sites), "trees", flush=True)
+build_countryside()
 
 # marble plinth the house stands on
 box("marble_white", -24.5, 24.5, -10.5, HY + 0.4, G0, F1)
@@ -1217,7 +1299,7 @@ for k in range(150):
     if abs(x) < 26 and y < -40:
         continue
     h = random.uniform(9, 16); s = random.uniform(3.0, 5.0)
-    leafy_tree(x, y, G0, h, s, "leaves_broad" if k % 4 else "leaves_olive", 400, 1.9, 0.28, 0.85)
+    leafy_tree(x, y, ground_z(x, y), h, s, "leaves_broad" if k % 4 else "leaves_olive", 400, 1.9, 0.28, 0.85)
 
 # ----------------------------------------------------------------------------
 # Emit meshes (one object per material) with world-projected UVs
@@ -1268,6 +1350,7 @@ LIGHTMAPPED = {"marble_white", "grass", "hedge", "plaster", "marble_floor", "mar
                "metal_black"}
 LIGHTMAPPED |= {k for k, v in MATS.items() if v.get("lm")}
 NO_OCCLUDE = {k for k, v in MATS.items() if v.get("cards") or "alpha" in v or v.get("transmission")}
+NO_OCCLUDE |= {"terrain", "far_trees"}       # far away and open to the sky: nothing to cull, keep the BVH small
 
 # Lightmap texel density (metres per texel). Interiors are seen from a few metres away, the grounds from
 # further; grass_far is only ever seen from the aerial shots. MAX_RES caps one atlas; larger regions are

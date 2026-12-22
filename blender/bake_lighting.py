@@ -85,7 +85,7 @@ else:   # model built before lightmaps.json existed
                 "marble_dark": 2048, "travertine": 2048, "paving": 2048, "teak": 2048, "fabric_cream": 1024,
                 "walnut": 1024, "pool_tile": 1024, "fabric_grey": 512, "fabric_sand": 1024, "art": 256,
                 "grass_far": 1024, "metal_black": 1024}
-VERTEX = ["fabric_cream", "fabric_sand", "leaves_broad", "leaves_olive", "leaves_cypress", "leaves_box", "bark", "flowers", "foliage", "gold",
+VERTEX = ["terrain", "far_trees", "fabric_cream", "fabric_sand", "leaves_broad", "leaves_olive", "leaves_cypress", "leaves_box", "bark", "flowers", "foliage", "gold",
           "grass_tufts", "flower_cards"]
 
 # ---------------------------------------------------------------- sky
@@ -101,6 +101,7 @@ if os.environ.get("HDRI", "1") != "0" and os.path.exists(_assets):
     _p = os.path.join(HERE, "assets", json.load(open(_assets))["hdri"])
     HDRI_PATH = _p if os.path.exists(_p) else None
 SUN_RATIO = None                                   # measured sun : sky horizontal irradiance
+HAZE_RGB = np.array([0.6, 0.7, 0.85], np.float32)    # replaced by the photo's horizon colour
 
 if HDRI_PATH:
     hdri_src = bpy.data.images.load(HDRI_PATH)
@@ -122,6 +123,8 @@ if HDRI_PATH:
     px[core, :3] = fill
     E_sky_h = float(((px[..., :3] @ np.array([0.2126, 0.7152, 0.0722], np.float32)) * dom * up)[:hh // 2].sum())
     SUN_RATIO = E_sun_h / max(E_sky_h, 1e-6)
+    _hz = (lat > math.radians(4.0)) & (lat < math.radians(12.0))      # air colour a little above the horizon glare
+    HAZE_RGB = px[_hz][:, :, :3].reshape(-1, 3).mean(0)                # aerial-perspective colour
     hdri_nosun = bpy.data.images.new("sky_nosun", hw, hh, alpha=True, float_buffer=True)
     hdri_nosun.pixels.foreach_set(px[::-1].ravel())
     hdri_nosun.pack()
@@ -215,7 +218,7 @@ else:
 log("sun check: wanted", tuple(round(v, 3) for v in SUN_DIR), "sky sun at", tuple(round(v, 3) for v in SKY_SUN))
 
 # full sky panorama for the website + horizontal sky irradiance
-SW, SH = (1024, 512) if DRAFT else (4096, 2048)
+SW, SH = (2048, 1024) if DRAFT else (8192, 4096)    # 8K: clouds stay crisp on a 1440p screen
 pano = render_sky(SW, SH, True)
 pano_nodisc = render_sky(512, 256, False)
 dd = equirect_dirs(512, 256)
@@ -581,10 +584,197 @@ for name, v in vtx_raw.items():
     rgba = np.concatenate([c, np.ones((len(c), 1), np.float32)], 1).ravel()
     attr.data.foreach_set("color", rgba)
 
+# ---------------------------------------------------------------- the countryside in the panorama
+# The real terrain (2.6 km) continues in the sky panorama into farmland, a mountain range and a hill
+# town, path-traced here with the same sun and sky, with aerial perspective built into every material
+# (1 - exp(-distance / HAZE_L) toward the sky's horizon colour); the site's fog uses the same law.
+import landscape as LS
+VIEW = Vector((0.0, 16.0, 26.0))                    # panorama viewpoint: over the estate
+
+def haze_material(name, base_shader_builder):
+    m = bpy.data.materials.new(name); m.use_nodes = True
+    nt = m.node_tree; out = nt.nodes["Material Output"]
+    for n in list(nt.nodes):
+        if n != out: nt.nodes.remove(n)
+    shader = base_shader_builder(nt)
+    add_haze(nt, shader, out)
+    return m
+
+def add_haze(nt, shader_socket, out):
+    cam = nt.nodes.new("ShaderNodeCameraData")
+    d = nt.nodes.new("ShaderNodeMath"); d.operation = "DIVIDE"; d.inputs[1].default_value = -LS.HAZE_L
+    e = nt.nodes.new("ShaderNodeMath"); e.operation = "EXPONENT"
+    f = nt.nodes.new("ShaderNodeMath"); f.operation = "SUBTRACT"; f.inputs[0].default_value = 1.0
+    nt.links.new(cam.outputs["View Distance"], d.inputs[0]); nt.links.new(d.outputs[0], e.inputs[0])
+    nt.links.new(e.outputs[0], f.inputs[1])
+    em = nt.nodes.new("ShaderNodeEmission"); em.inputs["Color"].default_value = (*HAZE_RGB, 1); em.inputs["Strength"].default_value = 1
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(f.outputs[0], mix.inputs[0]); nt.links.new(shader_socket, mix.inputs[1]); nt.links.new(em.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs["Surface"])
+
+def bsdf(nt, colour_socket=None, colour=(0.3, 0.4, 0.2), rough=0.95):
+    b = nt.nodes.new("ShaderNodeBsdfPrincipled"); b.inputs["Roughness"].default_value = rough
+    b.inputs["Base Color"].default_value = (*colour, 1)
+    if colour_socket is not None: nt.links.new(colour_socket, b.inputs["Base Color"])
+    return b.outputs[0]
+
+def mesh_obj(name, verts, faces, mat, attr=None):
+    me = bpy.data.meshes.new(name); me.from_pydata(verts, [], faces); me.update()
+    me.polygons.foreach_set("use_smooth", [True] * len(faces))
+    if attr is not None:
+        a = me.color_attributes.new("tint", "FLOAT_COLOR", "CORNER")
+        a.data.foreach_set("color", attr)
+    ob = bpy.data.objects.new(name, me); sc.collection.objects.link(ob); ob.data.materials.append(mat)
+    return ob
+
+def far_height(x, y):
+    r = np.hypot(x, y - 16)
+    big = 200 * LS.smoothstep(3200, 14000, r) * (0.5 + 0.5 * LS.fbm(x, y, 4200, 4, 31))
+    return LS.height(x, y) + big
+
+def build_far_world():
+    obs = []
+    # farmland continuing to the horizon (an annulus around the real terrain)
+    rr = np.concatenate([np.linspace(2300, 6000, 40), np.geomspace(6100, 40000, 40)])
+    az = np.linspace(0, 2 * math.pi, 361)[:-1]
+    R, A = np.meshgrid(rr, az, indexing="ij")
+    X = R * np.cos(A); Y = 16 + R * np.sin(A)
+    Z = far_height(X, Y) - np.where((np.abs(X) < LS.EXTENT) & (np.abs(Y) < LS.EXTENT), 0.6, 0)
+    na = len(az); verts = list(zip(X.ravel(), Y.ravel(), Z.ravel()))
+    faces = [(i * na + j, i * na + (j + 1) % na, (i + 1) * na + (j + 1) % na, (i + 1) * na + j)
+             for i in range(len(rr) - 1) for j in range(na)]
+    def fields(nt):
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        vor = nt.nodes.new("ShaderNodeTexVoronoi"); vor.inputs["Scale"].default_value = 1 / 300
+        nt.links.new(tc.outputs["Object"], vor.inputs["Vector"])
+        ramp = nt.nodes.new("ShaderNodeValToRGB"); cr = ramp.color_ramp; cr.interpolation = "CONSTANT"
+        pal = [(0.0, (0.115, 0.17, 0.05)), (0.3, (0.16, 0.20, 0.07)), (0.48, (0.40, 0.33, 0.15)),
+               (0.58, (0.28, 0.24, 0.13)), (0.68, (0.15, 0.11, 0.06)), (0.78, (0.19, 0.18, 0.09)),
+               (0.88, (0.035, 0.065, 0.025))]
+        cr.elements[0].position, cr.elements[0].color = pal[0][0], (*pal[0][1], 1)
+        cr.elements[1].position, cr.elements[1].color = pal[1][0], (*pal[1][1], 1)
+        for pos, c in pal[2:]:
+            el = cr.elements.new(pos); el.color = (*c, 1)
+        sep = nt.nodes.new("ShaderNodeSeparateColor"); nt.links.new(vor.outputs["Color"], sep.inputs[0])
+        nt.links.new(sep.outputs[0], ramp.inputs["Fac"])
+        return bsdf(nt, ramp.outputs["Color"])
+    obs.append(mesh_obj("far_ground", verts, faces, haze_material("far_ground", fields)))
+    # mountains: a ring 7-24 km out, tallest to the north and east, low hills to the south (the town)
+    rr = np.linspace(7000, 24000, 60); az = np.linspace(0, 2 * math.pi, 721)[:-1]
+    R, A = np.meshgrid(rr, az, indexing="ij")
+    X = R * np.cos(A); Y = 16 + R * np.sin(A)
+    north = 0.35 + 0.65 * (0.5 + 0.5 * np.sin(A - 0.2))                     # peaks behind the house (+y)
+    env = LS.smoothstep(7000, 11000, R) * LS.smoothstep(26000, 14000, R)
+    ridged = 1 - np.abs(LS.fbm(X, Y, 5200, 6, 51))
+    Z = far_height(X, Y) + env * north * (250 + 1500 * ridged ** 2.2)
+    na = len(az); verts = list(zip(X.ravel(), Y.ravel(), Z.ravel()))
+    faces = [(i * na + j, i * na + (j + 1) % na, (i + 1) * na + (j + 1) % na, (i + 1) * na + j)
+             for i in range(len(rr) - 1) for j in range(na)]
+    def rock(nt):
+        tc = nt.nodes.new("ShaderNodeTexCoord"); sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        nt.links.new(tc.outputs["Object"], sep.inputs[0])
+        noise = nt.nodes.new("ShaderNodeTexNoise"); noise.inputs["Scale"].default_value = 1 / 900
+        nt.links.new(tc.outputs["Object"], noise.inputs["Vector"])
+        zf = nt.nodes.new("ShaderNodeMath"); zf.operation = "ADD"
+        nt.links.new(sep.outputs["Z"], zf.inputs[0])
+        nm = nt.nodes.new("ShaderNodeMath"); nm.operation = "MULTIPLY"; nm.inputs[1].default_value = 500
+        nt.links.new(noise.outputs["Fac"], nm.inputs[0]); nt.links.new(nm.outputs[0], zf.inputs[1])
+        mr = nt.nodes.new("ShaderNodeMapRange"); mr.inputs["From Min"].default_value = 500; mr.inputs["From Max"].default_value = 1900
+        nt.links.new(zf.outputs[0], mr.inputs["Value"])
+        ramp = nt.nodes.new("ShaderNodeValToRGB"); cr = ramp.color_ramp
+        cr.elements[0].position, cr.elements[0].color = 0.0, (0.05, 0.08, 0.035, 1)      # wooded slopes
+        cr.elements[1].position, cr.elements[1].color = 0.55, (0.16, 0.15, 0.13, 1)     # rock
+        el = cr.elements.new(0.82); el.color = (0.22, 0.21, 0.2, 1)
+        el = cr.elements.new(0.9); el.color = (0.75, 0.76, 0.78, 1)                      # snow on the peaks
+        nt.links.new(mr.outputs[0], ramp.inputs["Fac"])
+        return bsdf(nt, ramp.outputs["Color"], rough=0.9)
+    obs.append(mesh_obj("far_mountains", verts, faces, haze_material("far_mountains", rock)))
+    # a hill town ~6 km south: ochre and cream walls, terracotta roofs, a campanile and a dome
+    TR = np.random.default_rng(17)
+    cx, cy = -900.0, -5600.0
+    verts, faces, cols = [], [], []
+    def boxv(x0, x1, y0, y1, z0, z1, wall, roof):
+        b = len(verts)
+        verts.extend([(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)])
+        for f, c in (((4, 5, 6, 7), roof), ((0, 1, 5, 4), wall), ((1, 2, 6, 5), wall), ((2, 3, 7, 6), wall), ((3, 0, 4, 7), wall)):
+            faces.append(tuple(b + k for k in f)); cols.extend([(*c, 1.0)] * 4)
+    walls = [(0.62, 0.52, 0.38), (0.7, 0.62, 0.48), (0.55, 0.42, 0.3), (0.74, 0.7, 0.6), (0.6, 0.5, 0.42)]
+    for k in range(1400):
+        rr_ = abs(TR.normal(0, 380)); a = TR.uniform(0, 2 * math.pi)
+        x = cx + rr_ * math.cos(a) * 1.5; y = cy + rr_ * math.sin(a)
+        z = float(far_height(np.array([x]), np.array([y]))[0])
+        w = TR.uniform(8, 18); d_ = TR.uniform(8, 14); h = TR.uniform(7, 16) * (1.3 if rr_ < 250 else 1)
+        rot = TR.uniform(0, 0.3)
+        boxv(x - w / 2, x + w / 2, y - d_ / 2, y + d_ / 2, z - 3, z + h,
+             walls[TR.integers(len(walls))], (0.45 + TR.uniform(-0.05, 0.05), 0.2, 0.12))
+    z = float(far_height(np.array([cx]), np.array([cy]))[0])
+    boxv(cx + 40, cx + 50, cy - 5, cy + 5, z - 3, z + 48, (0.68, 0.6, 0.48), (0.42, 0.2, 0.12))        # campanile
+    boxv(cx - 30, cx + 10, cy - 20, cy + 20, z - 3, z + 26, (0.74, 0.7, 0.6), (0.5, 0.48, 0.44))       # duomo
+    def town(nt):
+        at = nt.nodes.new("ShaderNodeAttribute"); at.attribute_name = "tint"
+        return bsdf(nt, at.outputs["Color"], rough=0.85)
+    flat_cols = [c for c in cols]
+    obs.append(mesh_obj("far_town", verts, faces, haze_material("far_town", town),
+                        np.array(flat_cols, np.float32).ravel()))
+    return obs
+
+def render_landscape(w, h, samples):
+    """The countryside alone (house and grounds hidden), lit by the sun lamp and the sun-less sky,
+    as premultiplied RGBA; transparent where the sky shows."""
+    far = build_far_world()
+    keep_vis = set(far) | {bpy.data.objects.get(n) for n in ("terrain", "far_trees", "SUN")}
+    keep_vis.discard(None)
+    hidden = []
+    for o in sc.objects:
+        if o not in keep_vis and not o.hide_render:
+            o.hide_render = True; hidden.append(o)
+    # haze on the real terrain and trees too (their own materials, restored afterwards)
+    restore = []
+    for n in ("terrain", "far_trees"):
+        ob = bpy.data.objects.get(n)
+        if ob is None: continue
+        m = ob.data.materials[0]; nt = m.node_tree; out = nt.nodes["Material Output"]
+        link = next(l for l in nt.links if l.to_socket == out.inputs["Surface"])
+        src = link.from_socket; nt.links.remove(link)
+        add_haze(nt, src, out); restore.append((m, src))
+    set_disc(False)
+    cam_data = bpy.data.cameras.new("pano_land"); cam_data.type = "PANO"; cam_data.panorama_type = "EQUIRECTANGULAR"
+    cam_data.clip_start = 1.0; cam_data.clip_end = 60000
+    cam = bpy.data.objects.new("pano_land", cam_data); sc.collection.objects.link(cam)
+    cam.location = VIEW; cam.rotation_euler = (math.pi / 2, 0, -math.pi / 2)
+    sc.camera = cam
+    sc.render.resolution_x, sc.render.resolution_y = w, h; sc.render.resolution_percentage = 100
+    keep = (sc.cycles.samples, sc.render.film_transparent, sc.cycles.use_denoising)
+    sc.cycles.samples = samples; sc.render.film_transparent = True; sc.cycles.use_denoising = True
+    sc.render.image_settings.file_format = "OPEN_EXR"; sc.render.image_settings.color_mode = "RGBA"
+    tmp = os.path.join(CACHE, "land_tmp.exr"); sc.render.filepath = tmp
+    t0 = time.time()
+    bpy.ops.render.render(write_still=True)
+    img = bpy.data.images.load(tmp)
+    a = np.array(img.pixels[:], dtype=np.float32).reshape(h, w, 4)[::-1]
+    bpy.data.images.remove(img)
+    sc.cycles.samples, sc.render.film_transparent, sc.cycles.use_denoising = keep
+    for o in hidden: o.hide_render = False
+    for o in far: bpy.data.objects.remove(o)
+    bpy.data.objects.remove(cam)
+    for m, src in restore:                      # put the terrain materials back as they were
+        nt = m.node_tree; out = nt.nodes["Material Output"]
+        for l in list(nt.links):
+            if l.to_socket == out.inputs["Surface"]: nt.links.remove(l)
+        nt.links.new(src, out.inputs["Surface"])
+    log(f"countryside panorama {w}x{h} in {time.time() - t0:.0f}s")
+    return a
+
+land = render_landscape(SW, SH, 16 if DRAFT else 48)
+land_lin = land.copy(); land_lin[..., :3] *= S / 2.0
+Image.fromarray(np.dstack([(srgb(np.clip(land_lin[..., :3], 0, 1)) * 255 + 0.5).astype(np.uint8),
+                           (np.clip(land[..., 3], 0, 1) * 255 + 0.5).astype(np.uint8)])).save(os.path.join(OUT, "land_raw.png"))
+
 sky_lin = np.clip(pano * S / 2.0, 0, 1)
 Image.fromarray((srgb(sky_lin) * 255 + 0.5).astype(np.uint8)).save(os.path.join(OUT, "sky_raw.jpg"), quality=95)
 json.dump({"scale": scales, "exposure": S, "vertex_scale": VSCALE, "sky_scale": 2.0, "quality": QUALITY,
-           "sun_dir": list(SUN_DIR)}, open(os.path.join(SITE, "lm", "lm.json"), "w"), indent=1)
+           "sun_dir": list(SUN_DIR), "haze": [float(v) for v in HAZE_RGB * S / 2.0], "haze_l": LS.HAZE_L},
+          open(os.path.join(SITE, "lm", "lm.json"), "w"), indent=1)
 
 # ---------------------------------------------------------------- export
 for name, k in emit_keep.items():

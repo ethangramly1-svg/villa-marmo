@@ -22,7 +22,9 @@ TEXTURES = {
     "gravel":     "gravel_floor_02",
     "plaster":    "painted_plaster_wall",     # relief only: walls stay flat white
 }
-HDRI = "rustig_koppie_puresky"   # clear blue, crisp sun at ~28 deg (close to the design's 31)
+HDRI = "kloofendal_48d_partly_cloudy_puresky"   # white cumulus on deep blue, sun 48 deg
+HDRI_RES = "8k"            # the sky backdrop is seen at ~50 px per degree: 8K keeps clouds crisp
+# (tried before: kloofendal_38d (hazy, overcast look), rustig_koppie (clear, too few clouds))
 # (kloofendal_38d_partly_cloudy_puresky was tried first: real, but its haze made every view look overcast)
 
 def get(url):
@@ -45,8 +47,8 @@ for ours, ph in TEXTURES.items():
         p = os.path.join(DST, f"{ph}_{suffix}.jpg")
         new = fetch(e, p); total += e["size"]
         print(("downloaded " if new else "have       ") + os.path.basename(p), f"{e['size'] / 1e6:.1f} MB")
-e = json.loads(get(f"https://api.polyhaven.com/files/{HDRI}"))["hdri"]["4k"]["hdr"]
-p = os.path.join(DST, HDRI + "_4k.hdr")
+e = json.loads(get(f"https://api.polyhaven.com/files/{HDRI}"))["hdri"][HDRI_RES]["hdr"]
+p = os.path.join(DST, f"{HDRI}_{HDRI_RES}.hdr")
 new = fetch(e, p); total += e["size"]
 print(("downloaded " if new else "have       ") + os.path.basename(p), f"{e['size'] / 1e6:.1f} MB")
 json.dump({"textures": TEXTURES, "hdri": os.path.basename(p)}, open(os.path.join(DST, "assets.json"), "w"), indent=1)

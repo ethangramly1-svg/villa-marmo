@@ -89,6 +89,21 @@ lightmap UASTC KTX2, scanned textures at full 2K with full-size normal maps, den
 reflection probes, and up to 2x supersampling on desktop (adaptQuality backs off if frames slow down).
 The header no longer has a dark gradient band; its text carries a soft shadow instead.
 
+## Countryside, clouds and haze (2026-12-21)
+
+- `blender/landscape.py` is the single source for the land outside the hedges: `height()` (level at the
+  hedges and drive, rises of several metres in the grounds, rolling hills from ~300 m, higher ground to
+  the north), the field patchwork (`field_colour_map`, painted into textures/terrain.jpg) and tree sites.
+- build_mansion.py: the outer lawn is now a 4 m grid following `height()` (lightmapped, the woodland
+  stands on it); `terrain` (to +-2.6 km) and `far_trees` (forest clumps, olive groves, oak-like lone
+  trees) are vertex-lit geometry.
+- bake_lighting.py renders a second panorama layer after baking: farmland to 40 km, a mountain range
+  (tallest to the north, behind the house) and a hill town ~6 km south, path-traced with the same sun and
+  sky, aerial perspective in every material (1 - exp(-d / 22 km) toward the sky's colour 4-12 deg up).
+  pack_model.py composites it over the 8K sky. The site's fog uses the same law and colour (lm.json
+  `haze`, `haze_l`), so real terrain meets the painted horizon without a seam.
+- Sky: kloofendal_48d_partly_cloudy_puresky at 8K (white cumulus). No brightness lift on the sky any more.
+
 ## Not done
 
 1. **KTX2 (done for lightmaps).** All 24 lightmaps are KTX2 on desktop and phone via the native

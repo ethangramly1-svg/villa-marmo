@@ -100,23 +100,37 @@ write_retry(os.path.join(SITE, "mansion.json"), json.dumps(doc, separators=(",",
 # Sky for the website: lift it to a bright daytime look and fill the black below-horizon half with
 # ground colour, so glass and water reflect landscape instead of a void.
 def finish_sky():
+    """Sky photo + the countryside layer (land_raw.png, premultiplied, from bake_lighting.py) into the
+    site's backdrop. No brightness lift: the far landscape and the site's haze use the sky's true
+    horizon radiance, so the sky must stay at its true level for the real terrain to meet it seamlessly."""
     from PIL import Image
     import numpy as np
-    raw = os.path.join(OUT, "sky_raw.jpg")
-    a = np.asarray(Image.open(raw).convert("RGB")).astype(np.float32) / 255
-    lin = np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
-    h, w, _ = lin.shape
+    dec = lambda a: np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
+    a = np.asarray(Image.open(os.path.join(OUT, "sky_raw.jpg")).convert("RGB")).astype(np.float32) / 255
+    sky = dec(a)
+    h, w, _ = sky.shape
     lat = (0.5 - (np.arange(h) + 0.5) / h) * 180.0
-    sky = lin * 1.45
     horizon = sky[np.argmin(np.abs(lat - 1.0))].mean(0)
-    ground = np.array([0.075, 0.095, 0.06]) * 1.45
-    t = np.clip((-lat) / 6.0, 0, 1)[:, None, None]                     # 0 at horizon -> 1 at 6 deg below
+    ground = np.array([0.075, 0.095, 0.06])
+    t = np.clip((-lat) / 6.0, 0, 1)[:, None, None]                     # fallback below the horizon
     below = (horizon * (1 - t) + ground * t)
     out = np.where((lat < 0)[:, None, None], below, sky)
-    blend = np.clip((lat + 0.6) / 1.2, 0, 1)[:, None, None]            # soften the seam
+    blend = np.clip((lat + 0.6) / 1.2, 0, 1)[:, None, None]
     out = out * blend + below * (1 - blend)
+    lp = os.path.join(OUT, "land_raw.png")
+    if os.path.exists(lp):
+        land = np.asarray(Image.open(lp).convert("RGBA").resize((w, h), Image.LANCZOS)).astype(np.float32) / 255
+        out = dec(land[..., :3]) + (1 - land[..., 3:4]) * out           # premultiplied "over"
     enc = np.where(out <= 0.0031308, out * 12.92, 1.055 * np.clip(out, 0, 1) ** (1 / 2.4) - 0.055)
-    Image.fromarray((np.clip(enc, 0, 1) * 255 + 0.5).astype(np.uint8)).save(os.path.join(SITE, "sky.jpg"), quality=88)
+    import time
+    dst = os.path.join(SITE, "sky.jpg"); tmp = dst + ".tmp.jpg"
+    Image.fromarray((np.clip(enc, 0, 1) * 255 + 0.5).astype(np.uint8)).save(tmp, quality=92)
+    for i in range(10):                                   # Windows: a server may hold the old file briefly
+        try:
+            os.replace(tmp, dst); break
+        except OSError:
+            if i == 9: raise
+            time.sleep(1 + i)
 
 if os.path.exists(os.path.join(OUT, "sky_raw.jpg")):
     finish_sky()

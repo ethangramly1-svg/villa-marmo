@@ -443,3 +443,15 @@ if os.path.isdir(ASSETS):
     scanned("grass", "leafy_grass", contrast=0.85, mode="luma")
     scanned("gravel", "gravel_floor_02", contrast=1.0)
     scanned("plaster", "painted_plaster_wall", colour=False)     # walls stay flat white; relief only
+
+# ---------------------------------------------------------------------------
+# Countryside around the estate (landscape.py): the field patchwork the terrain is painted with, faded
+# to the estate's own lawn colour at the edge of the grounds, and a palette of tree greens.
+# ---------------------------------------------------------------------------
+import landscape
+_lawn = np.asarray(Image.open(os.path.join(OUT, "grass_far.jpg")).convert("RGB").resize((64, 64))).reshape(-1, 3).mean(0)
+Image.fromarray(landscape.field_colour_map(4096, tuple(_lawn))).save(os.path.join(OUT, "terrain.jpg"), quality=92)
+tints = np.array([(48, 70, 36), (58, 80, 40), (40, 58, 32), (66, 84, 44), (52, 66, 38), (84, 92, 60),
+                  (96, 104, 72), (44, 62, 40)], np.uint8)                   # woods, then silvery olives
+Image.fromarray(np.repeat(np.repeat(tints[None], 8, 0), 8, 1).reshape(8, 64, 3)).save(os.path.join(OUT, "tree_tints.png"))
+print("landscape textures ok")

@@ -105,7 +105,7 @@ renderer.toneMappingExposure = 1.0;
 
 const scene = new THREE.Scene();
 const fovFor = asp => asp < 1 ? 70 : 52;   // wider lens on portrait phones
-const camera = new THREE.PerspectiveCamera(fovFor(innerWidth / innerHeight), innerWidth / innerHeight, 0.1, 1200);
+const camera = new THREE.PerspectiveCamera(fovFor(innerWidth / innerHeight), innerWidth / innerHeight, 0.1, 3600);   // real terrain reaches 2.6 km
 
 // post: MSAA render target (smooth edges), depth of field at chapter stops, gentle bloom only on the
 // chandeliers, tone mapping, then film grain and a light vignette
@@ -234,7 +234,13 @@ function horizonColour(img) {
   for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
   return new THREE.Color().setRGB(r / w / 255, g / w / 255, b / w / 255, THREE.SRGBColorSpace);
 }
-scene.fog = new THREE.Fog(horizonColour(skyTex.image).multiplyScalar(lm.sky_scale), 70, 1050);
+// Haze follows the same law as the countryside painted into the sky panorama (bake_lighting.py):
+// 1 - exp(-distance / L) toward the sky's horizon radiance, so the real 2.6 km of terrain melts into
+// the painted farmland, mountains and town without a seam.
+THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
+  'smoothstep( fogNear, fogFar, vFogDepth )', '1.0 - exp( - max( vFogDepth - fogNear, 0.0 ) / fogFar )');
+const hazeColour = lm.haze ? new THREE.Color(...lm.haze) : horizonColour(skyTex.image);
+scene.fog = new THREE.Fog(hazeColour.multiplyScalar(lm.sky_scale), 0, lm.haze_l || 12000);
 
 // ---------------------------------------------------------------- materials
 // Baked surfaces: diffuse light comes only from the lightmap; sky reflections are dimmed where the
@@ -305,7 +311,7 @@ const weave = weaveNormals(); weave.repeat.set(260, 260);
 const brushed = brushedNormals(); brushed.repeat.set(30, 2);
 const VS = lm.vertex_scale;
 const UNLIT_BAKED = new Set(['leaves_broad', 'leaves_olive', 'leaves_cypress', 'leaves_box', 'bark', 'flowers',
-                             'foliage', 'grass_tufts', 'flower_cards']);
+                             'foliage', 'grass_tufts', 'flower_cards', 'terrain', 'far_trees']);
 // a slow breeze: each card's twig end stays put and its leafy tip drifts a few centimetres (metres)
 const SWAY = { leaves_broad: 0.035, leaves_olive: 0.025, leaves_cypress: 0.012, leaves_box: 0.008,
                grass_tufts: 0.02, flower_cards: 0.02 };
