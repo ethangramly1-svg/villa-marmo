@@ -221,7 +221,17 @@ scene.backgroundIntensity = lm.sky_scale;
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromEquirectangular(skyTex).texture;
 scene.environmentIntensity = lm.sky_scale;
-scene.fog = new THREE.Fog(new THREE.Color(0.62, 0.72, 0.82).multiplyScalar(lm.sky_scale * 0.55), 220, 900);
+// Aerial perspective: distant trees and fields fade toward the sky's own horizon colour (read from the
+// sky photo, 2 degrees above the horizon, so the haze always matches whatever sky is baked in).
+function horizonColour(img) {
+  const w = 256, h = 128, c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, w, h);
+  const row = Math.round(h / 2 + (2 / 180) * h);        // the bitmap is flipped: below the middle is sky
+  const d = x.getImageData(0, row, w, 1).data; let r = 0, g = 0, b = 0;
+  for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+  return new THREE.Color().setRGB(r / w / 255, g / w / 255, b / w / 255, THREE.SRGBColorSpace);
+}
+scene.fog = new THREE.Fog(horizonColour(skyTex.image).multiplyScalar(lm.sky_scale), 70, 1050);
 
 // ---------------------------------------------------------------- materials
 // Baked surfaces: diffuse light comes only from the lightmap; sky reflections are dimmed where the
@@ -307,6 +317,18 @@ function addSway(m, amp) {
 const GLOSS = { marble_floor: [0.1, 1.0], marble_dark: [0.14, 0.8], marble_white: [0.22, 0.35], walnut: [0.4, 0.25],
                 pool_tile: [0.2, 0.5], metal_black: [0.3, 0], props_gloss: [0.12, 0.6] };
 
+// A lit material whose indirect + direct light comes from baked vertex colours (COLOR_0 stores E*S/VS,
+// see bake_lighting.py), in place of a lightmap. Outgoing = albedo * E * S, as for the foliage.
+function vertexBaked(m, key) {
+  m.onBeforeCompile = sh => {
+    sh.vertexShader = 'attribute vec4 color;\nvarying vec3 vBake;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\n\tvBake = color.rgb;');
+    sh.fragmentShader = 'varying vec3 vBake;\n' + sh.fragmentShader.replace('#include <lights_fragment_maps>',
+      'float specOcc = 1.0;\nirradiance += vBake * ' + (VS * Math.PI).toFixed(5) + ';\n' + bakedChunk);
+  };
+  m.customProgramCacheKey = () => key;
+}
+
 function restyle(mesh) {
   const old = mesh.material, name = old.name;
   mesh.castShadow = mesh.receiveShadow = false;
@@ -338,6 +360,14 @@ function restyle(mesh) {
     }
     bakeShader(m, key, o);
     mesh.material = m;
+  } else if (name === 'fabric_cream' || name === 'fabric_sand') {
+    // upholstery: light baked per vertex (smooth over the rounded cushions), shaded as soft fabric
+    const m = new THREE.MeshPhysicalMaterial({
+      name, map: old.map, color: old.color, roughness: 0.92, metalness: 0, envMapIntensity: 0.35,
+      sheen: 1, sheenRoughness: 0.55, sheenColor: old.color.clone().lerp(new THREE.Color(1, 1, 1), 0.35),
+      normalMap: weave, normalScale: new THREE.Vector2(0.45, 0.45) });
+    vertexBaked(m, 'fabric_v');
+    mesh.material = m;
   } else if (UNLIT_BAKED.has(name)) {
     // foliage: lighting baked per vertex (sun, shade under the canopy, sky bounce)
     const card = name.startsWith('leaves') || name === 'grass_tufts' || name === 'flower_cards';
@@ -357,9 +387,10 @@ function restyle(mesh) {
     // real refraction: the tiles below are seen bent through the moving surface, tinted with depth
     mesh.material = new THREE.MeshPhysicalMaterial({
       color: 0xffffff, roughness: 0.03, metalness: 0, transmission: 1, thickness: 1.4, ior: 1.333,
-      attenuationColor: new THREE.Color(0.16, 0.66, 0.78), attenuationDistance: 1.5, envMapIntensity: 0.55,
-      normalMap: wn, normalScale: new THREE.Vector2(0.22, 0.22),
-      clearcoat: 1, clearcoatRoughness: 0.02, clearcoatNormalMap: wn2, clearcoatNormalScale: new THREE.Vector2(0.15, 0.15) });
+      attenuationColor: new THREE.Color(0.08, 0.6, 0.68), attenuationDistance: 0.9, envMapIntensity: 1.0,
+      normalMap: wn, normalScale: new THREE.Vector2(0.09, 0.09) });
+    // (one water surface, one Fresnel reflection: a second clearcoat layer doubled the sky's glare and
+    //  made the pool look milky; the reflection probe below gives it the house and trees to mirror)
     wn.repeat.set(0.18, 0.18); wn2.repeat.set(0.11, 0.11);
   } else if (name === 'crystal' || name === 'led' || name === 'fire') {
     old.emissiveIntensity = { crystal: 2.6, led: 3.0, fire: 4.5 }[name];
@@ -404,6 +435,63 @@ const meshes = [];
 gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
 meshes.forEach(restyle);
 scene.add(gltf.scene);
+
+// ---------------------------------------------------------------- reflection probes
+// Polished marble, walnut, brass and water should mirror their surroundings, not just the sky. At load
+// the scene is photographed into a cube map from inside each space (it is static, so once is enough),
+// and each surface looks its reflection up with box projection: the reflected ray is traced to the
+// walls of the room's box, so the window, sofa or house appears where it really is.
+const BP_GLSL = `
+uniform vec3 bpPos, bpMin, bpMax;
+varying vec3 vBPW;
+vec3 bpDir( vec3 v ) {
+  if ( any( lessThan( vBPW, bpMin ) ) || any( greaterThan( vBPW, bpMax ) ) ) return v;
+  vec3 t = max( ( bpMax - vBPW ) / v, ( bpMin - vBPW ) / v );
+  float d = min( min( t.x, t.y ), t.z );
+  return normalize( vBPW + v * d - bpPos );
+}`;
+const BP_CHUNK = THREE.ShaderChunk.envmap_physical_pars_fragment.replace(
+  'reflectVec = transformDirectionByInverseViewMatrix( reflectVec, viewMatrix );',
+  'reflectVec = bpDir( transformDirectionByInverseViewMatrix( reflectVec, viewMatrix ) );');
+const boxB = (x0, x1, y0, y1, z0, z1) => [new THREE.Vector3(x0, z0, -y1), new THREE.Vector3(x1, z1, -y0)];
+function makeProbe(id, at, box, size) {
+  const rt = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType });
+  const cam = new THREE.CubeCamera(0.05, 1100, rt);
+  cam.position.copy(at);
+  cam.update(renderer, scene);
+  const env = pmrem.fromCubemap(rt.texture).texture;
+  rt.dispose();
+  return { id, env, pos: at.clone(), min: box[0], max: box[1] };
+}
+function useProbe(m, p) {
+  const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey;
+  m.envMap = p.env;
+  m.onBeforeCompile = (sh, r) => {
+    if (prev) prev.call(m, sh, r);
+    Object.assign(sh.uniforms, { bpPos: { value: p.pos }, bpMin: { value: p.min }, bpMax: { value: p.max } });
+    sh.vertexShader = 'varying vec3 vBPW;\n' + sh.vertexShader.replace('#include <project_vertex>',
+      '#include <project_vertex>\n\tvBPW = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + BP_GLSL)
+      .replace('#include <envmap_physical_pars_fragment>', BP_CHUNK);
+  };
+  m.customProgramCacheKey = () => (prevKey ? prevKey.call(m) : '') + '|probe-' + p.id;
+  m.needsUpdate = true;
+}
+{
+  const size = smallMaps ? 256 : 512;
+  // ground floor: the open plan from wall to wall, floor to ceiling (Blender coordinates)
+  const inside = makeProbe('in', B(0, 0, 2.0), boxB(-22, 22, -8, 8, 0.6, 5.0), size);
+  // pool terrace: bounded by the rear facade, the garden hedges and the treetops
+  const pool = makeProbe('pool', B(-2, 20, 1.6), boxB(-32, 32, 8, 76, 0, 30), size);
+  const IN = /_in$|^marble_floor$|^walnut$|^props|^metal_black$|^gold$|^fabric/;
+  const POOL = /^water$|^pool_tile$|^marble_white$|^marble_dark$|^travertine$|^teak$/;
+  for (const mesh of meshes) {
+    const m = mesh.material, n = mesh.name || m.name;
+    if (!m || !m.isMeshStandardMaterial) continue;
+    if (IN.test(n) || IN.test(m.name)) useProbe(m, inside);
+    else if (POOL.test(n) || POOL.test(m.name)) useProbe(m, pool);
+  }
+}
 renderer.compile(scene, camera);
 
 // ---------------------------------------------------------------- smooth scrolling

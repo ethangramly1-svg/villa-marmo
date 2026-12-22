@@ -85,7 +85,7 @@ else:   # model built before lightmaps.json existed
                 "marble_dark": 2048, "travertine": 2048, "paving": 2048, "teak": 2048, "fabric_cream": 1024,
                 "walnut": 1024, "pool_tile": 1024, "fabric_grey": 512, "fabric_sand": 1024, "art": 256,
                 "grass_far": 1024, "metal_black": 1024}
-VERTEX = ["leaves_broad", "leaves_olive", "leaves_cypress", "leaves_box", "bark", "flowers", "foliage", "gold",
+VERTEX = ["fabric_cream", "fabric_sand", "leaves_broad", "leaves_olive", "leaves_cypress", "leaves_box", "bark", "flowers", "foliage", "gold",
           "grass_tufts", "flower_cards"]
 
 # ---------------------------------------------------------------- sky
@@ -559,6 +559,22 @@ json.dump({"scale": scales, "exposure": S, "sun_dir": list(SUN_DIR), "quality": 
           open(os.path.join(SITE, "lm", "lm.json"), "w"), indent=1)
 
 VSCALE = 3.0   # vertex colours store E*S/VSCALE so they fit 0..1
+
+# Upholstery vertex lighting has sampling noise (images get OIDN; vertex colours don't). Light on soft
+# fabric varies slowly, so diffuse it a little across each connected cushion: noise goes, the shading
+# between separate cushions (not connected) stays.
+SMOOTH_VTX = {"fabric_cream": 8, "fabric_sand": 8}
+def smooth_vertex_light(me, v, iters):
+    e = np.empty(len(me.edges) * 2, np.int32); me.edges.foreach_get("vertices", e); e = e.reshape(-1, 2)
+    cnt = np.zeros(len(v)); np.add.at(cnt, e[:, 0], 1); np.add.at(cnt, e[:, 1], 1); cnt = np.maximum(cnt, 1)[:, None]
+    for _ in range(iters):
+        acc = np.zeros_like(v); np.add.at(acc, e[:, 0], v[e[:, 1]]); np.add.at(acc, e[:, 1], v[e[:, 0]])
+        v = 0.5 * v + 0.5 * acc / cnt
+    return v
+for name in list(vtx_raw):
+    if name in SMOOTH_VTX:
+        vtx_raw[name] = smooth_vertex_light(bpy.data.objects[name].data, vtx_raw[name], SMOOTH_VTX[name])
+
 for name, v in vtx_raw.items():
     ob = bpy.data.objects[name]; attr = ob.data.color_attributes["Col"]
     c = np.clip(v * S / VSCALE, 0, 1)

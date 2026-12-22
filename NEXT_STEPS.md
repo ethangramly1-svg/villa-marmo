@@ -65,6 +65,21 @@ Notes for the next session working through `GPU_REALISM_PROMPT.md` on this PC
 - Site: alpha-to-coverage for soft leaf edges and a gentle breeze in the vertex shader (`SWAY`), off
   under reduced motion.
 
+## Reflections, water, haze, upholstery (2026-12-21)
+
+- Reflection probes (app.js "reflection probes"): at load the scene is rendered into a cube map inside
+  the ground floor and above the pool, and marble, walnut, brass, fabric sheen, pool tile, terrace stone
+  and water look their reflections up with box projection (`bpDir`), so rooms and the house appear where
+  they are. Surfaces outside a probe's box fall back to a plain direction lookup.
+- Water: one Fresnel surface (the extra clearcoat doubled the sky glare), deeper tint, calmer ripples.
+- Haze: fog colour read from the sky photo's horizon at load; starts at 70 m, full at 1050 m.
+- Upholstery (fabric_cream, fabric_sand) is lit per vertex, not by lightmap: edges split to <= 24 cm,
+  vertex light smoothed over each connected cushion (`SMOOTH_VTX`) to remove sampling noise. The rug
+  (fabric_grey) keeps its lightmap.
+- Not done on purpose: screen-space AO. The lightmaps already hold contact shadowing at 1 cm/texel, and
+  GTAO would draw the alpha-tested leaf cards as solid squares in its normal pass.
+- Roof: the hedge strip on the roof is gone.
+
 ## Not done
 
 1. **KTX2 (done for lightmaps).** All 24 lightmaps are KTX2 on desktop and phone via the native

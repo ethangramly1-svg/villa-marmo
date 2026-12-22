@@ -594,8 +594,7 @@ box("marble_white", -24.05, 24.05, -10.05, -10.0, C2 - 0.02, RF + 0.02)
 box("marble_white", -24.05, 24.05, 10.8, 10.85, C2 - 0.02, RF + 0.02)
 box("marble_white", -24.05, -24.0, -10.0, 10.8, C2 - 0.02, RF + 0.02)
 box("marble_white", 24.0, 24.05, -10.0, 10.8, C2 - 0.02, RF + 0.02)
-# rooftop parapet planters (subtle detail line)
-hedge(-23.6, 23.6, -9.6, -9.0, RF, RF + 0.35)
+# (no planting on the roof: a strip of hedge up there read as fake)
 # slab fascia (marble band) on front between floors
 box("marble_white", -HX - W, HX + W, -HY - 0.45, -HY - W, C1 - 0.1, F2)
 
@@ -1261,11 +1260,11 @@ def make_material(name, spec):
 
 # rounded edges (width m, segments) and which meshes get baked lightmaps
 BEVEL = {"marble_white": (0.012, 2), "marble_dark": (0.01, 2), "plaster": (0.006, 1), "travertine": (0.01, 2),
-         "walnut": (0.008, 2), "teak": (0.006, 1), "hedge": (0.11, 3), 
+         "walnut": (0.008, 2), "teak": (0.006, 1),               # (hedges are built rounded)
          "fabric_grey": (0.006, 1),  "pool_tile": (0.01, 1), "art": (0.005, 1),
          "metal_black": (0.004, 1)}
 LIGHTMAPPED = {"marble_white", "grass", "hedge", "plaster", "marble_floor", "marble_dark", "travertine", "paving",
-               "teak", "fabric_cream", "walnut", "pool_tile", "fabric_grey", "fabric_sand", "art", "grass_far",
+               "teak", "walnut", "pool_tile", "fabric_grey", "art", "grass_far",
                "metal_black"}
 LIGHTMAPPED |= {k for k, v in MATS.items() if v.get("lm")}
 NO_OCCLUDE = {k for k, v in MATS.items() if v.get("cards") or "alpha" in v or v.get("transmission")}
@@ -1413,6 +1412,25 @@ print("hidden faces removed:", {k: v for k, v in culled.items() if v}, "total", 
 for name, ob in objs.items():
     if name in BEVEL:
         apply_bevel(ob, *BEVEL[name])
+
+# Upholstery is lit per vertex (bake_lighting.py VERTEX), not by lightmap: thousands of small rounded
+# faces left each only a few lightmap texels, and their colours bled into blotches. Vertex lighting is
+# smooth by construction; long edges are split first so soft shadows across a cushion still resolve.
+VERTEX_LIT = ("fabric_cream", "fabric_sand")
+for name in VERTEX_LIT:
+    ob = objs.get(name)
+    if ob is None:
+        continue
+    bm = bmesh.new(); bm.from_mesh(ob.data)
+    for _ in range(4):
+        long_e = [e for e in bm.edges if e.calc_length() > 0.24]
+        if not long_e:
+            break
+        bmesh.ops.subdivide_edges(bm, edges=long_e, cuts=1, use_grid_fill=True)
+    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 4])
+    bm.to_mesh(ob.data); bm.free()
+    ob.data.polygons.foreach_set("use_smooth", [True] * len(ob.data.polygons))
+    print(name, "vertices for vertex lighting:", len(ob.data.vertices), flush=True)
 
 # ---------------------------------------------------------------------------- lightmap atlases
 def split_object(ob, keep_region):
