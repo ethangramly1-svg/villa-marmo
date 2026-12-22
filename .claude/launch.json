@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "local-site",
+      "runtimeExecutable": "C:\\Program Files\\nodejs\\node.exe",
+      "runtimeArgs": ["tools/serve.mjs", "8090"],
+      "port": 8090,
+      "url": "http://127.0.0.1:8090"
+    }
+  ]
+}

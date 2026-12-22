@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Room scan viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #eee; font: 15px/1.45 system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #panel { position: fixed; left: 16px; top: 16px; max-width: 360px; background: rgba(20, 22, 24, .82); padding: 14px 16px;
+           border-radius: 12px; backdrop-filter: blur(8px); }
+  #panel h1 { font-size: 17px; margin: 0 0 6px; }
+  #panel p { margin: 6px 0; color: #c8ccd0; }
+  #panel button, #panel label { font: inherit; background: #2c3136; color: #fff; border: 0; border-radius: 8px;
+           padding: 7px 11px; margin: 4px 6px 0 0; cursor: pointer; display: inline-block; }
+  #panel input { display: none; }
+  #status { color: #8fd3c9; }
+  #drop { position: fixed; inset: 0; display: none; place-items: center; background: rgba(40, 120, 110, .35);
+          font-size: 22px; pointer-events: none; }
+  body.dragging #drop { display: grid; }
+  body.hide #panel { display: none; }
+</style>
+<script type="importmap">
+{"imports":{"three":"../site/vendor/three/build/three.module.js","three/addons/":"../site/vendor/three/examples/jsm/",
+            "@sparkjsdev/spark":"./vendor/spark.module.min.js"}}
+</script>
+</head>
+<body>
+<div id="panel">
+  <h1>Room scan viewer</h1>
+  <p id="status">Drop a scan file (.spz or .ply) anywhere on this page, or choose one.</p>
+  <p>Look: drag with the mouse or a finger. Move: W A S D or the arrow keys (hold Shift to go faster), Q and E down/up.</p>
+  <label>Open a scan…<input id="file" type="file" accept=".spz,.ply,.splat,.ksplat,.sog"></label>
+  <button id="flip" type="button">Flip upside down</button>
+  <button id="reset" type="button">Back to the middle</button>
+  <button id="hide" type="button">Hide this box (H)</button>
+</div>
+<div id="drop">Drop the scan to open it</div>
+<script type="module">
+// A private, local viewer for a Gaussian splat scan of a real room (Scaniverse exports .spz and .ply).
+// Open a file with the button or drag-and-drop (the file never leaves this computer), or put it in
+// scan/scans/ and open ?file=name.spz. Spark (MIT, World Labs) renders the splats with three.js.
+import * as THREE from 'three';
+import { SparkRenderer, SplatMesh, SparkControls } from '@sparkjsdev/spark';
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setSize(innerWidth, innerHeight);
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x111111);
+const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.02, 500);
+const spark = new SparkRenderer({ renderer });
+scene.add(spark);
+const rig = new THREE.Group();            // the controls move this; the camera rides in it
+rig.add(camera); scene.add(rig);
+const controls = new SparkControls({ canvas: renderer.domElement });
+controls.fpsMovement.moveSpeed = 1.2;     // walking pace, metres per second
+
+const status = document.getElementById('status');
+let splat = null, flipped = true, centre = new THREE.Vector3();
+
+function frame() {
+  // stand in the middle of the scan at eye height, looking along its longest side
+  rig.position.copy(centre); rig.rotation.set(0, 0, 0); camera.rotation.set(0, 0, 0);
+}
+async function open(opts, label) {
+  status.textContent = `Opening ${label}…`;
+  if (splat) { scene.remove(splat); splat.dispose(); }
+  splat = new SplatMesh(opts);
+  // Scaniverse and most capture apps store scans with y pointing down: turn it upright by default
+  if (flipped) splat.quaternion.set(1, 0, 0, 0);
+  scene.add(splat);
+  try { await splat.initialized; } catch (e) { status.textContent = `Could not open ${label}: ${e.message || e}`; return; }
+  splat.updateMatrixWorld(true);
+  const box = splat.getBoundingBox(true).applyMatrix4(splat.matrixWorld);
+  box.getCenter(centre);
+  centre.y = box.min.y + Math.min(1.6, (box.max.y - box.min.y) * 0.55);   // ~eye height above the floor
+  frame();
+  const n = splat.packedSplats ? splat.packedSplats.numSplats : 0;
+  const s = box.getSize(new THREE.Vector3());
+  status.textContent = `${label}: ${n ? n.toLocaleString() + ' splats, ' : ''}${s.x.toFixed(1)} × ${s.z.toFixed(1)} m, ${s.y.toFixed(1)} m tall.`;
+  window.__scan = { ready: true, splats: n, size: s.toArray() };
+}
+function openFile(f) {
+  f.arrayBuffer().then(buf => open({ fileBytes: new Uint8Array(buf), fileName: f.name }, f.name));
+}
+document.getElementById('file').addEventListener('change', e => e.target.files[0] && openFile(e.target.files[0]));
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dragging'); });
+addEventListener('dragleave', () => document.body.classList.remove('dragging'));
+addEventListener('drop', e => {
+  e.preventDefault(); document.body.classList.remove('dragging');
+  const f = e.dataTransfer.files[0]; if (f) openFile(f);
+});
+document.getElementById('flip').addEventListener('click', () => {
+  flipped = !flipped;
+  if (splat) { splat.quaternion.set(flipped ? 1 : 0, 0, 0, flipped ? 0 : 1); }
+});
+document.getElementById('reset').addEventListener('click', frame);
+const toggle = () => document.body.classList.toggle('hide');
+document.getElementById('hide').addEventListener('click', toggle);
+addEventListener('keydown', e => { if (e.key === 'h' || e.key === 'H') toggle(); });
+
+const q = new URLSearchParams(location.search).get('file');
+if (q) open({ url: './scans/' + encodeURIComponent(q) }, q);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+renderer.setAnimationLoop(() => {
+  controls.update(rig, camera);
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
